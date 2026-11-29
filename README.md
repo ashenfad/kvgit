@@ -24,9 +24,13 @@ answers. Python hosts it through a native extension
 codecs and API, and runs every commit, merge, sweep and sync in the
 core.
 
+- [Design](docs/design.md): what the core owns, where each package
+  takes over, and why.
 - [Storage format](docs/storage.md): every key kvgit writes, and how
   commits are named.
 - [The request protocol](docs/protocol.md): how a host drives the core.
+- [GitHub sync](docs/github-sync.md): the format TypeScript's GitHub
+  transport writes.
 - [The corpus](corpus/README.md): scenarios both packages, and the core,
   run and must agree on, byte for byte.
 - [Benchmarks](bench/README.md).
