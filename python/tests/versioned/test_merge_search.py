@@ -56,23 +56,35 @@ def commits(store):
     return sorted(k[len(prefix) :] for k in store.keys(prefix))
 
 
+def parent_graph(store) -> dict[str, tuple[str, ...]]:
+    """Every commit's parents, each read from the store once.
+
+    The reference answers below walk this map in memory: walking the
+    store instead costs a read per step, and their whole-history walks
+    take hundreds of thousands of steps, which on a networked backend
+    is minutes of round trips spent on the reference, not the search.
+    """
+    return {c: load_parents(store, c) for c in commits(store)}
+
+
 def longest_paths(store):
     """Each commit's generation, worked out from parents alone."""
+    graph = parent_graph(store)
     memo = {}
 
     def gen(c):
         if c not in memo:
-            parents = load_parents(store, c)
+            parents = graph[c]
             memo[c] = 1 + max(gen(p) for p in parents) if parents else 0
         return memo[c]
 
-    return {c: gen(c) for c in commits(store)}
+    return {c: gen(c) for c in graph}
 
 
-def walk_merge_base(store, a, b):
-    """The lowest common ancestor from both whole histories: of the
-    commits both reach, the ones no other such commit descends from,
-    the smallest hash breaking a tie."""
+def walk_merge_base(graph, a, b):
+    """The lowest common ancestor from both whole histories in ``graph``
+    (from :func:`parent_graph`): of the commits both reach, the ones no
+    other such commit descends from, the smallest hash breaking a tie."""
 
     def ancestors(start):
         seen, stack = set(), [start]
@@ -80,7 +92,7 @@ def walk_merge_base(store, a, b):
             c = stack.pop()
             if c not in seen:
                 seen.add(c)
-                stack.extend(load_parents(store, c))
+                stack.extend(graph[c])
         return seen
 
     common = ancestors(a) & ancestors(b)
@@ -132,8 +144,9 @@ class TestSearch:
         every = commits(store)
         rng = random.Random(seed)
         pairs = [tuple(rng.sample(every, 2)) for _ in range(150)]
+        graph = parent_graph(store)
         for a, b in pairs:
-            assert merge_base(store, a, b) == walk_merge_base(store, a, b)
+            assert merge_base(store, a, b) == walk_merge_base(graph, a, b)
 
     def test_criss_cross_ties_go_to_the_smallest_hash(self):
         store = Memory()
@@ -147,7 +160,7 @@ class TestSearch:
         dev.merge(commit=m1, fast_forward=False)
         a, b = main.head, dev.head
         assert merge_base(store, a, b) == min(m1, d1)
-        assert walk_merge_base(store, a, b) == min(m1, d1)
+        assert walk_merge_base(parent_graph(store), a, b) == min(m1, d1)
 
     def test_unrelated_histories_have_no_common_ancestor(self):
         store = Memory()
@@ -192,8 +205,9 @@ class TestHistoryWithoutGenerations:
         self._strip(store, keep=set())
         every = commits(store)
         rng = random.Random(3)
+        graph = parent_graph(store)
         for a, b in (tuple(rng.sample(every, 2)) for _ in range(100)):
-            assert merge_base(store, a, b) == walk_merge_base(store, a, b)
+            assert merge_base(store, a, b) == walk_merge_base(graph, a, b)
 
     def test_a_commit_over_old_history_stores_true_generations(self):
         store = Memory()
@@ -223,8 +237,9 @@ class TestHistoryWithoutGenerations:
             put(main, {f"new-m{i}": b"1"})
             put(dev, {f"new-d{i}": b"1"})
         new = [c for c in commits(store) if c not in old]
+        graph = parent_graph(store)
         for a, b in itertools.combinations(new, 2):
-            assert merge_base(store, a, b) == walk_merge_base(store, a, b)
+            assert merge_base(store, a, b) == walk_merge_base(graph, a, b)
 
 
 class TestCollection:
