@@ -97,5 +97,7 @@ jobs:
     - name: Update npm
       run: npm install -g npm@11
 
+    # The tarball's path starts with `./`: npm reads a bare `npm/<file>`
+    # as a GitHub repository, `owner/name`, and tries to clone it.
     - name: Publish to npm
-      run: npm publish npm/*.tgz --access public
+      run: npm publish ./npm/*.tgz --access public
