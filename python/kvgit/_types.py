@@ -3,6 +3,7 @@
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
+from types import MappingProxyType
 from typing import Any
 
 
@@ -68,7 +69,7 @@ class DiffResult:
     removed: frozenset[str]
     modified: frozenset[str]
     sizes: Mapping[str, tuple[int | None, int | None]] = field(
-        default_factory=dict, compare=False
+        default_factory=lambda: MappingProxyType({}), compare=False
     )
     """Each changed key's stored size in bytes at the first commit and
     at the second, as its entries record them: ``None`` where the key is

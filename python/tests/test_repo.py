@@ -15,6 +15,7 @@ from kvgit import (
     Commit,
     ConcurrencyError,
     CorruptHeadError,
+    DiffResult,
     GcBusy,
     KvgitError,
     Repo,
@@ -515,6 +516,9 @@ class TestCommits:
         assert dict(repo.diff(c1, c1).sizes) == {}
         with pytest.raises(TypeError):
             repo.diff(c1, c2).sizes["grow"] = (0, 0)  # read-only
+        made = DiffResult(frozenset(), frozenset(), frozenset())
+        with pytest.raises(TypeError):
+            made.sizes["k"] = (0, 0)  # read-only made by hand too
 
     def test_merge_base(self):
         repo, _, dev, c1, c2 = repo_with_history()
