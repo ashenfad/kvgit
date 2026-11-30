@@ -497,6 +497,25 @@ class TestCommits:
         with pytest.raises(UnknownCommitError):
             repo.diff(c1, "0" * 40)
 
+    def test_diff_gives_each_changed_keys_stored_sizes(self):
+        repo = Repo(Memory(), codec="bytes")
+        wt = repo.worktree("main", create=True)
+        wt["same"], wt["grow"], wt["gone"] = b"s", b"ab", b"xyz"
+        wt.commit()
+        c1 = wt.head
+        wt["grow"], wt["new"] = b"abcd", b"q" * 10
+        del wt["gone"]
+        wt.commit()
+        c2 = wt.head
+        sizes = {"grow": (2, 4), "gone": (3, None), "new": (None, 10)}
+        assert dict(repo.diff(c1, c2).sizes) == sizes
+        assert dict(repo.diff(c2, c1).sizes) == {
+            key: (new, old) for key, (old, new) in sizes.items()
+        }
+        assert dict(repo.diff(c1, c1).sizes) == {}
+        with pytest.raises(TypeError):
+            repo.diff(c1, c2).sizes["grow"] = (0, 0)  # read-only
+
     def test_merge_base(self):
         repo, _, dev, c1, c2 = repo_with_history()
         assert repo.merge_base(c2, dev.head) == c1

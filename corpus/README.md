@@ -180,7 +180,7 @@ packages' defaults, and each of these also takes merge rules. A result expectati
 |---|---|---|
 | `get_commit` | `repo`, `commit` | the fields it gives of `parents`, `time`, `info`, `root` |
 | `log` | `repo`, one of `branch`, `commit`, `tag`; `first_parent`, `limit` | commits, newest first |
-| `diff` | `repo`, `a`, `b` | `added`, `removed`, `modified` (sorted lists) |
+| `diff` | `repo`, `a`, `b` | `added`, `removed`, `modified` (sorted lists), `sizes` (each changed key to its stored sizes `[at a, at b]`, `null` where absent or unrecorded) |
 | `merge_base` | `repo`, `a`, `b` | a commit, or `null` |
 
 **Maintenance and the raw store**

@@ -384,6 +384,12 @@ class Run:
             for field in ("added", "removed", "modified"):
                 if field in expected:
                     self.match_sorted(field, expected[field], getattr(actual, field))
+            if "sizes" in expected:
+                self.match(
+                    "sizes",
+                    sorted([key, *sizes] for key, sizes in expected["sizes"].items()),
+                    sorted([key, *sizes] for key, sizes in actual.sizes.items()),
+                )
         else:
             self.match(op, expected, actual)
 

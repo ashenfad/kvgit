@@ -6,6 +6,7 @@ import base64
 import time
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 from . import _core, _store as _kv
@@ -222,10 +223,12 @@ class Repo:
             yield _commit(record)
 
     def diff(self, a: str, b: str) -> DiffResult:
-        """Keys added, removed and modified going from commit ``a`` to ``b``.
+        """Keys added, removed and modified going from commit ``a`` to ``b``,
+        and each one's stored size on both sides.
 
         A structural diff: the cost follows the size of the change, not
-        of the two keysets.
+        of the two keysets. A key whose value is unchanged, whatever its
+        metadata, isn't modified.
 
         Raises:
             UnknownCommitError: if either commit is not in the store.
@@ -235,6 +238,9 @@ class Repo:
             added=frozenset(found["added"]),
             removed=frozenset(found["removed"]),
             modified=frozenset(found["modified"]),
+            sizes=MappingProxyType(
+                {key: (old, new) for key, old, new in found["sizes"]}
+            ),
         )
 
     def merge_rule(

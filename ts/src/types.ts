@@ -100,6 +100,13 @@ export interface DiffResult {
   readonly added: ReadonlySet<string>
   readonly removed: ReadonlySet<string>
   readonly modified: ReadonlySet<string>
+  /**
+   * Each changed key's stored size in bytes at the first commit and at
+   * the second, as its entries record them: `null` where the key is
+   * absent, or its entry records no size (written before kvgit kept
+   * sizes). Read from the entries the diff walks, so no value is read.
+   */
+  readonly sizes: ReadonlyMap<string, readonly [number | null, number | null]>
 }
 
 /**

@@ -155,7 +155,7 @@ See [Tags](#tags) for the semantics.
 |--------|---------|-------------|
 | `get_commit(commit)` | `Commit` | One commit's record. `UnknownCommitError` if missing. |
 | `log(*, commit=None, branch=None, tag=None, limit=None, first_parent=False)` | `Iterator[Commit]` | Commits reachable from the one starting point named, newest first. Follows every parent of a merge; `first_parent=True` follows only the line made on the branch itself. |
-| `diff(a, b)` | `DiffResult` | Keys added, removed and modified going from commit `a` to `b`. A structural diff: it reads only the parts of the two keysets that differ. |
+| `diff(a, b)` | `DiffResult` | Keys added, removed and modified going from commit `a` to `b`, with each one's stored size on both sides. A structural diff: it reads only the parts of the two keysets that differ, and no values. |
 | `merge_base(a, b)` | `str \| None` | Lowest common ancestor, or `None` if the two share no history. Criss-cross ties go to the smallest hash. `UnknownCommitError` if either is not in the store. |
 | `snapshot(*, commit=None, branch=None, tag=None)` | `Snapshot` | Read-only view of the commit the ref resolves to now |
 
@@ -547,6 +547,7 @@ Frozen dataclass returned by `Repo.diff()`.
 | `added` | `frozenset[str]` | Keys in commit_b but not commit_a |
 | `removed` | `frozenset[str]` | Keys in commit_a but not commit_b |
 | `modified` | `frozenset[str]` | Keys in both with different blob hashes |
+| `sizes` | `Mapping[str, tuple[int \| None, int \| None]]` | Each changed key's stored size in bytes in commit_a and in commit_b, as its entries record them; `None` where the key is absent or its entry records no size (written before kvgit kept sizes). Read-only, and not part of equality: two results compare by their three sets. |
 
 ### MergeFn
 

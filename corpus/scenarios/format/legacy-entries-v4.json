@@ -89,7 +89,7 @@
     { "op": "get", "from": "w", "key": "greeting", "expect": {"b64": "gASVCQAAAAAAAACMBWhlbGxvlC4="} },
     { "op": "get_commit", "repo": "r", "commit": "7c5360532137f3a01c023d8a345cff3eeec54c9f", "expect": {"parents": ["98740ae3fa5baec61fe7f368033b1b9dec36cac9"], "info": {"step": "main edit"}} },
     { "op": "merge_base", "repo": "r", "a": "7c5360532137f3a01c023d8a345cff3eeec54c9f", "b": "488ad4f081b85b047e7d5f99ed53b0ca30890079", "expect": "98740ae3fa5baec61fe7f368033b1b9dec36cac9" },
-    { "op": "diff", "repo": "r", "a": "7c5360532137f3a01c023d8a345cff3eeec54c9f", "b": "488ad4f081b85b047e7d5f99ed53b0ca30890079", "expect": {"added": ["dev_only", "doomed"], "removed": [], "modified": ["count", "notes"]} },
+    { "op": "diff", "repo": "r", "a": "7c5360532137f3a01c023d8a345cff3eeec54c9f", "b": "488ad4f081b85b047e7d5f99ed53b0ca30890079", "expect": {"added": ["dev_only", "doomed"], "removed": [], "modified": ["count", "notes"], "sizes": {"count": [5, 5], "dev_only": [null, 26], "doomed": [null, 30], "notes": [32, 32]}} },
     { "op": "clock", "advance": 1 },
     { "op": "set", "wt": "w", "key": "count", "value": "three" },
     { "op": "commit", "wt": "w", "info": {"step": "v4 edit"}, "expect": {"strategy": "fast_forward", "commit": "$c1"} },

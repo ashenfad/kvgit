@@ -25,7 +25,7 @@
     { "op": "get", "from": "main", "key": "n", "expect": "side+main" },
     { "op": "get", "from": "main", "key": "cfg/mode", "expect": "side" },
     { "op": "get_commit", "repo": "r", "commit": "$merge1", "expect": { "parents": ["$m1", "$s1"], "info": { "merge": "side" } } },
-    { "op": "diff", "repo": "r", "a": "$m1", "b": "$merge1", "expect": { "added": ["only-side"], "removed": [], "modified": ["cfg/mode", "n"] } },
+    { "op": "diff", "repo": "r", "a": "$m1", "b": "$merge1", "expect": { "added": ["only-side"], "removed": [], "modified": ["cfg/mode", "n"], "sizes": { "cfg/mode": [4, 4], "n": [4, 9], "only-side": [null, 1] } } },
     { "op": "merge", "wt": "main", "branch": "side", "expect": { "strategy": "no_op", "commit": "$merge1" } },
 
     { "op": "clock", "advance": 1 },

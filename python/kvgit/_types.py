@@ -1,7 +1,7 @@
 """Types shared by the commit log and its callers."""
 
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
@@ -67,6 +67,14 @@ class DiffResult:
     added: frozenset[str]
     removed: frozenset[str]
     modified: frozenset[str]
+    sizes: Mapping[str, tuple[int | None, int | None]] = field(
+        default_factory=dict, compare=False
+    )
+    """Each changed key's stored size in bytes at the first commit and
+    at the second, as its entries record them: ``None`` where the key is
+    absent, or its entry records no size (written before kvgit kept
+    sizes). Read from the entries the diff walks, so no value is read.
+    Detail of the three sets, so two results compare by the sets alone."""
 
 
 @dataclass(frozen=True)

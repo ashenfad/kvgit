@@ -23,7 +23,7 @@
     { "op": "delete", "wt": "w", "key": "emoji/😀" },
     { "op": "commit", "wt": "w", "info": {"integral_clock": true}, "expect": {"commit": "$c2"} },
     { "op": "get_commit", "repo": "r", "commit": "$c2", "expect": {"time": 1700002001} },
-    { "op": "diff", "repo": "r", "a": "$c1", "b": "$c2", "expect": {"added": [], "removed": ["emoji/😀"], "modified": []} }
+    { "op": "diff", "repo": "r", "a": "$c1", "b": "$c2", "expect": {"added": [], "removed": ["emoji/😀"], "modified": [], "sizes": {"emoji/😀": [7, null]}} }
   ],
   "final": {
     "__branch_head__main": "\"f11ba79e111adbc813705cd17f1b565806b3d206\"",

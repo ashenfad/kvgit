@@ -379,6 +379,7 @@ d = repo.diff(history[-1].hash, history[0].hash)  # oldest to newest
 print(d.added)     # frozenset of added keys
 print(d.removed)   # frozenset of removed keys
 print(d.modified)  # frozenset of modified keys
+print(d.sizes)     # each changed key's stored sizes: (before, after)
 ```
 
 ---
