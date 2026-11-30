@@ -16,6 +16,14 @@ pub enum Error {
         base: String,
         head: String,
     },
+    /// A delete told the commit to expect found the branch elsewhere.
+    /// The same kind as [`Error::BranchMoved`], `base` the commit
+    /// expected.
+    DeleteMoved {
+        branch: String,
+        expected: String,
+        head: String,
+    },
     /// No branch has this name.
     UnknownBranch { branch: String },
     /// The branch a commit was made on has no head any more: it was
@@ -72,7 +80,7 @@ impl Error {
     pub fn kind(&self) -> &'static str {
         match self {
             Error::Host => "host",
-            Error::BranchMoved { .. } => "branch_moved",
+            Error::BranchMoved { .. } | Error::DeleteMoved { .. } => "branch_moved",
             Error::UnknownBranch { .. } | Error::HeadGone { .. } => "unknown_branch",
             Error::CorruptHead { .. } => "corrupt_head",
             Error::UnknownTag { .. } => "unknown_tag",
@@ -92,7 +100,12 @@ impl Error {
     /// The kind's fields besides its message, by name.
     pub fn fields(&self) -> Vec<(&'static str, &str)> {
         match self {
-            Error::BranchMoved { branch, base, head } => {
+            Error::BranchMoved { branch, base, head }
+            | Error::DeleteMoved {
+                branch,
+                expected: base,
+                head,
+            } => {
                 vec![("branch", branch), ("base", base), ("head", head)]
             }
             Error::UnknownBranch { branch }
@@ -113,6 +126,14 @@ impl fmt::Display for Error {
             Error::BranchMoved { branch, base, head } => write!(
                 f,
                 "Branch '{branch}' moved from {base} to {head}; nothing was committed"
+            ),
+            Error::DeleteMoved {
+                branch,
+                expected,
+                head,
+            } => write!(
+                f,
+                "Branch '{branch}' is at {head}, not {expected}; nothing was deleted"
             ),
             Error::UnknownBranch { branch } => write!(f, "Branch '{branch}' does not exist"),
             Error::HeadGone { branch } => write!(f, "Branch '{branch}' has no HEAD"),

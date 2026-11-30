@@ -753,7 +753,8 @@ export class Run {
   }
 
   async op_branch_delete(step: Step): Promise<void> {
-    await this.repo(step).branches.delete(step.name as string)
+    const options = step.expected === undefined ? {} : { expected: this.arg<string>(step.expected) }
+    await this.repo(step).branches.delete(step.name as string, options)
   }
 
   async op_repair_head(step: Step): Promise<string | null> {

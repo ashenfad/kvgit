@@ -76,10 +76,15 @@ class Branches(Mapping[str, str]):
         _kv.create_branch(self._repo._store, name, target, now=self._repo._now)
         return target
 
-    def delete(self, name: str) -> None:
+    def delete(self, name: str, *, expected: str | None = None) -> None:
         """Delete a branch. Its commits become collectable at the next
         ``gc``; worktrees still holding it read from their heads and raise
         :class:`UnknownBranchError` on commit.
+
+        With ``expected``, the branch goes only while it is at that
+        commit, and otherwise nothing is removed and the call raises
+        :class:`BranchMovedError`: a caller can remove a branch it made
+        without removing a commit someone else has put on it since.
 
         The removal is conditional on the head this call read: if another
         writer moves the branch, or deletes and recreates it, in between,
@@ -91,11 +96,13 @@ class Branches(Mapping[str, str]):
 
         Raises:
             UnknownBranchError: if there is no such branch.
+            BranchMovedError: if ``expected`` is given and the branch is
+                at another commit.
             ConcurrencyError: if the branch changed while being deleted.
             ValueError: if ``name`` is empty or in the reserved tag
                 namespace.
         """
-        _kv.delete_branch(self._repo._store, name)
+        _kv.delete_branch(self._repo._store, name, expected)
 
 
 class Tags(Mapping[str, str]):

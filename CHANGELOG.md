@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **A diff gives each changed key's stored sizes.** `DiffResult.sizes`, in both packages, maps every key a diff reports to its size in bytes at each commit, from the entries the diff already reads, so a caller can weigh a change before reading any value.
+- **A branch delete can name the commit it expects.** `branches.delete(name, expected=commit)` (Python) and `branches.delete(name, { expected })` (TypeScript) remove the branch only while it is at that commit, and otherwise raise `BranchMovedError` with nothing removed.
 
 ## [0.5.0] - 2026-11-29
 

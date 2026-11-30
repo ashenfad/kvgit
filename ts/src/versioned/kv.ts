@@ -183,8 +183,12 @@ export async function createBranchHead(
  * @throws UnknownBranchError if there is no such branch.
  * @throws ConcurrencyError if the branch changed while being deleted.
  */
-export async function deleteBranchHead(store: KVStore, name: string): Promise<void> {
-  await callCore('delete_branch', { name }, { store, now: wallClock })
+export async function deleteBranchHead(
+  store: KVStore,
+  name: string,
+  expected?: string,
+): Promise<void> {
+  await callCore('delete_branch', { name, expected: expected ?? null }, { store, now: wallClock })
 }
 
 /**
