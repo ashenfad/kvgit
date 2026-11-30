@@ -464,12 +464,7 @@ async function merge(
 function toError(f: Failure, causes: Map<string, unknown>): Error {
   switch (f.kind) {
     case 'branch_moved':
-      return new BranchMovedError(
-        f.branch as string,
-        f.base as string,
-        f.head as string,
-        f.message,
-      )
+      return new BranchMovedError(f.branch as string, f.base as string, f.head as string, f.message)
     case 'unknown_branch':
       return new UnknownBranchError(f.branch as string)
     case 'corrupt_head':
