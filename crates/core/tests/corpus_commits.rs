@@ -587,7 +587,27 @@ impl Run {
             }
             "diff" => {
                 let (a, b) = (self.arg(step, "a"), self.arg(step, "b"));
-                self.call("diff", args(&[("a", &a), ("b", &b)]), false)
+                let found = self.call("diff", args(&[("a", &a), ("b", &b)]), false)?;
+                // The scenarios give sizes as key to [old, new].
+                let Value::Object(mut fields) = found else {
+                    return Ok(found);
+                };
+                for (name, value) in fields.iter_mut() {
+                    if let (true, Value::Array(triples)) = (name == "sizes", &*value) {
+                        let pairs = triples
+                            .iter()
+                            .map(|t| match t {
+                                Value::Array(t) => (
+                                    t[0].as_str().unwrap().to_string(),
+                                    Value::Array(t[1..].to_vec()),
+                                ),
+                                _ => panic!("a size isn't [key, old, new]"),
+                            })
+                            .collect();
+                        *value = Value::Object(pairs);
+                    }
+                }
+                Ok(Value::Object(fields))
             }
             "merge_base" => {
                 let mut fields = vec![

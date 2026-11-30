@@ -391,6 +391,15 @@ fn owner<'a>(args: &'a Value, name: &str) -> Result<Owner<'a>, Error> {
     }
 }
 
+/// The stored size an entry records, `null` for no entry or one that
+/// records none (written before sizes were kept) or no count.
+fn stored_size(entry: Option<&keyset::Entry>) -> Value {
+    match entry.map(|e| &e.size) {
+        Some(Value::Int(n)) if *n >= 0 => Value::Int(*n),
+        _ => Value::Null,
+    }
+}
+
 fn strings(items: Vec<String>) -> Value {
     Value::Array(items.into_iter().map(Value::Str).collect())
 }
@@ -498,7 +507,13 @@ async fn run(io: &Io, name: &str, args: &Value, notes: &mut Notes) -> Result<Val
             let mut added = Vec::new();
             let mut removed = Vec::new();
             let mut modified = Vec::new();
+            let mut sizes = Vec::new();
             for (key, change) in history::changes(io, keyset::shape(), a, b).await? {
+                sizes.push(Value::Array(vec![
+                    Value::Str(key.clone()),
+                    stored_size(change.old.as_ref()),
+                    stored_size(change.new.as_ref()),
+                ]));
                 match (change.old, change.new) {
                     (None, _) => added.push(key),
                     (_, None) => removed.push(key),
@@ -509,6 +524,7 @@ async fn run(io: &Io, name: &str, args: &Value, notes: &mut Notes) -> Result<Val
                 ("added".into(), strings(added)),
                 ("removed".into(), strings(removed)),
                 ("modified".into(), strings(modified)),
+                ("sizes".into(), Value::Array(sizes)),
             ])
         }
         "merge_base" => {

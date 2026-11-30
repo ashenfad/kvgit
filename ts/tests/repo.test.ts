@@ -494,7 +494,18 @@ describe('Repo — commits and history', () => {
       added: new Set(['b']),
       removed: new Set(),
       modified: new Set(['a']),
+      // Stored sizes at c1 and at c2: JSON's `1` and `2` are a byte each.
+      sizes: new Map([
+        ['a', [1, 1]],
+        ['b', [null, 1]],
+      ]),
     })
+    expect((await repo.diff(c2, c1)).sizes).toEqual(
+      new Map([
+        ['a', [1, 1]],
+        ['b', [1, null]],
+      ]),
+    )
     expect(await repo.mergeBase(c2, s1)).toBe(c1)
     await expect(repo.diff(c1, 'f'.repeat(40))).rejects.toThrow(UnknownCommitError)
   })

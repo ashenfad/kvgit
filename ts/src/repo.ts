@@ -238,9 +238,10 @@ export class Repo<V = Uint8Array> {
   }
 
   /**
-   * Keys added, removed and modified going from commit `a` to `b`. A
-   * structural diff: the cost follows the size of the change, not of
-   * the two keysets.
+   * Keys added, removed and modified going from commit `a` to `b`, and
+   * each one's stored size on both sides. A structural diff: the cost
+   * follows the size of the change, not of the two keysets. A key whose
+   * value is unchanged, whatever its metadata, isn't modified.
    *
    * @throws UnknownCommitError if either commit is not in the store.
    */
@@ -249,11 +250,13 @@ export class Repo<V = Uint8Array> {
       added: string[]
       removed: string[]
       modified: string[]
+      sizes: Array<[string, number | null, number | null]>
     }
     return {
       added: new Set(found.added),
       removed: new Set(found.removed),
       modified: new Set(found.modified),
+      sizes: new Map(found.sizes.map(([key, old, now]) => [key, [old, now] as const])),
     }
   }
 

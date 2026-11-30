@@ -392,15 +392,26 @@ describe('keys named like Object.prototype members', () => {
     main.set('__proto__', 2)
     await main.commit()
 
+    // JSON's 1 and 2 are a byte each.
     expect(await repo.diff(base, devHead)).toEqual({
       added: new Set(['hasOwnProperty']),
       removed: new Set(['toString']),
       modified: new Set(['constructor']),
+      sizes: new Map([
+        ['constructor', [1, 1]],
+        ['hasOwnProperty', [null, 1]],
+        ['toString', [1, null]],
+      ]),
     })
     expect(await repo.diff(devHead, base)).toEqual({
       added: new Set(['toString']),
       removed: new Set(['hasOwnProperty']),
       modified: new Set(['constructor']),
+      sizes: new Map([
+        ['constructor', [1, 1]],
+        ['hasOwnProperty', [1, null]],
+        ['toString', [null, 1]],
+      ]),
     })
 
     const result = await main.merge({ branch: 'dev' })

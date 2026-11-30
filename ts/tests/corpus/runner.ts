@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { Memory } from '../../src/backends/memory'
 import {
   type CommitInfo,
+  type DiffResult,
   MemoryRemote,
   MergeChoice,
   type MergeResult,
@@ -556,10 +557,21 @@ export class Run {
         return
       }
       case 'diff': {
-        const diff = actual as Record<'added' | 'removed' | 'modified', Set<string>>
+        const diff = actual as DiffResult
         for (const field of ['added', 'removed', 'modified'] as const) {
           const want = (expected as Record<string, Json>)[field]
           if (want !== undefined) this.matchSorted(field, want, diff[field])
+        }
+        const sizes = (expected as Record<string, Json>).sizes
+        if (sizes !== undefined) {
+          const byKey = (a: Json[], b: Json[]): number =>
+            (a[0] as string) < (b[0] as string) ? -1 : 1
+          const want = Object.entries(sizes as Record<string, Json[]>).map(([key, s]) => [
+            key,
+            ...s,
+          ])
+          const got = [...diff.sizes].map(([key, s]) => [key, ...s] as Json[])
+          this.match('sizes', want.sort(byKey), got.sort(byKey))
         }
         return
       }
