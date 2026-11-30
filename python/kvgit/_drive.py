@@ -205,7 +205,9 @@ def _error(
 ) -> Exception:
     """The exception the core's error `kind` is raised as."""
     if kind == "branch_moved":
-        return BranchMovedError(fields["branch"], fields["base"], fields["head"])
+        return BranchMovedError(
+            fields["branch"], fields["base"], fields["head"], fields.get("message")
+        )
     if kind in _ERRORS:
         return _ERRORS[kind](fields["message"])
     if kind == "merge_conflict":

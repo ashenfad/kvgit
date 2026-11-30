@@ -12,6 +12,7 @@ from support import fork, hold_lease, worktree
 import kvgit
 from kvgit import (
     BranchExistsError,
+    BranchMovedError,
     Commit,
     ConcurrencyError,
     CorruptHeadError,
@@ -387,6 +388,45 @@ class TestStaleDeletes:
         # Read again, the caller can delete the newer head deliberately.
         wt.repo.branches.delete("dev")
         assert "dev" not in wt.repo.branches
+
+    def test_a_delete_that_expects_a_head_leaves_a_branch_elsewhere(self):
+        wt = worktree()
+        repo = wt.repo
+        dev = fork(wt, "dev")
+        made = dev.head
+        dev["k"] = "someone else's"
+        dev.commit()
+        with pytest.raises(BranchMovedError, match="nothing was deleted") as e:
+            repo.branches.delete("dev", expected=made)
+        assert (e.value.branch, e.value.base, e.value.head) == ("dev", made, dev.head)
+        assert repo.branches["dev"] == dev.head
+        repo.branches.delete("dev", expected=dev.head)
+        assert "dev" not in repo.branches
+        with pytest.raises(UnknownBranchError):
+            repo.branches.delete("dev", expected=made)
+
+    def test_a_delete_that_expects_a_head_still_loses_a_race(self):
+        store = DeleteRaceMemory()
+        wt = worktree(store)
+        dev = fork(wt, "dev")
+        made = dev.head
+
+        def advance():
+            dev["k"] = "moved"
+            dev.commit()
+
+        store.before_removing(BRANCH_HEAD % "dev", advance)
+        with pytest.raises(ConcurrencyError, match="nothing was removed"):
+            wt.repo.branches.delete("dev", expected=made)
+        assert wt.repo.branches["dev"] == dev.head
+
+    def test_a_delete_that_expects_a_head_refuses_a_damaged_one(self):
+        wt = worktree()
+        fork(wt, "dev")
+        wt.repo.store.set(BRANCH_HEAD % "dev", b"not json")
+        with pytest.raises(BranchMovedError) as e:
+            wt.repo.branches.delete("dev", expected=wt.head)
+        assert e.value.head == "not json"
 
     def test_a_tag_made_again_in_the_meantime_survives(self):
         store = DeleteRaceMemory()

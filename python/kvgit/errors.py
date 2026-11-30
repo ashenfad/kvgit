@@ -24,19 +24,25 @@ class BranchMovedError(ConcurrencyError):
     is based on. Nothing was published and pending changes are kept;
     refresh and redo the work, or give up.
 
+    Also raised by ``branches.delete(name, expected=commit)`` for a
+    branch that isn't at ``commit``; nothing was deleted.
+
     Attributes:
         branch: The branch.
-        base: The commit the handle is based on, which the branch no
-            longer names.
-        head: The branch's head as the commit found it.
+        base: The commit the handle is based on (or the delete
+            expected), which the branch no longer names.
+        head: The branch's head as the call found it.
     """
 
-    def __init__(self, branch: str, base: str, head: str) -> None:
+    def __init__(
+        self, branch: str, base: str, head: str, message: str | None = None
+    ) -> None:
         self.branch = branch
         self.base = base
         self.head = head
         super().__init__(
-            f"Branch '{branch}' moved from {base} to {head}; nothing was committed"
+            message
+            or f"Branch '{branch}' moved from {base} to {head}; nothing was committed"
         )
 
 

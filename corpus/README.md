@@ -167,7 +167,7 @@ packages' defaults, and each of these also takes merge rules. A result expectati
 | op | fields | expect |
 |---|---|---|
 | `branch_create` | `repo`, `name`, `at` (default the root commit) | |
-| `branch_delete` | `repo`, `name` | |
+| `branch_delete` | `repo`, `name`, `expected` (the commit the branch must be at) | |
 | `branches` | `repo` | name to tip commit |
 | `repair_head` | `repo`, `name` | the commit HEAD now names, or `null` |
 | `tag_create` | `repo`, `name`, `commit`, `info` | |

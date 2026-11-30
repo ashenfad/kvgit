@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Memory } from '../src/backends/memory'
 import {
   BranchExistsError,
+  BranchMovedError,
   ConcurrencyError,
   CorruptHeadError,
   KvgitError,
@@ -309,6 +310,26 @@ describe('Branches', () => {
     })
     await expect(repo.branches.delete('dev')).rejects.toThrow(ConcurrencyError)
     expect(await repo.branches.get('dev')).toBe(newer)
+  })
+
+  it('a delete that expects a head leaves a branch elsewhere', async () => {
+    const { repo } = await jsonRepo()
+    const made = await repo.branches.create('dev')
+    const dev = await repo.worktree('dev')
+    dev.set('k', "someone else's")
+    const moved = (await dev.commit()).commit as string
+
+    const refused = await repo.branches.delete('dev', { expected: made }).catch((e) => e)
+    expect(refused).toBeInstanceOf(BranchMovedError)
+    expect(refused.message).toMatch(/nothing was deleted/)
+    expect([refused.branch, refused.base, refused.head]).toEqual(['dev', made, moved])
+    expect(await repo.branches.get('dev')).toBe(moved)
+
+    await repo.branches.delete('dev', { expected: moved })
+    expect(await repo.branches.has('dev')).toBe(false)
+    await expect(repo.branches.delete('dev', { expected: made })).rejects.toThrow(
+      UnknownBranchError,
+    )
   })
 
   it('drops a stale backup when a name is reused', async () => {

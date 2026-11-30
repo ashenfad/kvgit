@@ -507,7 +507,7 @@ def create_branch(
     _call("create_branch", store, None, now, name=name, target=target)
 
 
-def delete_branch(store: KVStore, name: str) -> None:
+def delete_branch(store: KVStore, name: str, expected: str | None = None) -> None:
     """Delete a branch: its head and its backup, in one removal.
 
     Its commits become collectable at the next :func:`gc`. The removal
@@ -524,16 +524,20 @@ def delete_branch(store: KVStore, name: str) -> None:
     would. The state removed is exactly the state the caller decided to
     delete.
 
+    Given ``expected``, the branch goes only while it is at that commit.
+
     A delete does not wait out a sweep. Removing a root from under one
     only means the sweep keeps what that root reached until the next.
 
     Raises:
         UnknownBranchError: if there is no such branch.
+        BranchMovedError: if ``expected`` is given and the branch is at
+            another commit; nothing was removed.
         ConcurrencyError: if the head changed between the read and the
             removal; nothing was removed.
         ValueError: if ``name`` is empty or in the reserved tag namespace.
     """
-    _call("delete_branch", store, name=name)
+    _call("delete_branch", store, name=name, expected=expected)
 
 
 def create_tag(

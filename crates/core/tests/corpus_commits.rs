@@ -515,8 +515,11 @@ impl Run {
                 Ok(Value::Str(target))
             }
             "branch_delete" => {
-                let name = self.arg(step, "name");
-                self.call("delete_branch", args(&[("name", &name)]), false)
+                let mut fields = vec![("name".to_string(), Value::Str(self.arg(step, "name")))];
+                if step.get("expected").is_some() {
+                    fields.push(("expected".into(), Value::Str(self.arg(step, "expected"))));
+                }
+                self.call("delete_branch", Value::Object(fields), false)
             }
             "tag_create" => {
                 let mut fields = vec![
@@ -1146,7 +1149,7 @@ fn holds(request: &Request, pause: &str, branch: &str) -> bool {
 
 fn error_name(e: &Error) -> String {
     match e {
-        Error::BranchMoved { .. } => "BranchMovedError",
+        Error::BranchMoved { .. } | Error::DeleteMoved { .. } => "BranchMovedError",
         Error::UnknownBranch { .. } | Error::HeadGone { .. } => "UnknownBranchError",
         Error::CorruptHead { .. } => "CorruptHeadError",
         Error::UnknownTag { .. } => "UnknownTagError",

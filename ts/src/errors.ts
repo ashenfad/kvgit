@@ -26,17 +26,23 @@ export class ConcurrencyError extends KvgitError {
  * branch's head is no longer the commit the handle is based on. Nothing
  * was published and pending changes are kept; reload from `head` (or
  * refresh) and retry, or give up.
+ *
+ * Also thrown by `branches.delete(name, { expected })` for a branch that
+ * isn't at `expected`; nothing was deleted.
  */
 export class BranchMovedError extends ConcurrencyError {
   override readonly name: string = 'BranchMovedError'
   readonly branch: string
-  /** The commit the handle is based on, which the branch no longer names. */
+  /**
+   * The commit the handle is based on (or the delete expected), which
+   * the branch no longer names.
+   */
   readonly base: string
-  /** The branch's head as the commit found it. */
+  /** The branch's head as the call found it. */
   readonly head: string
 
-  constructor(branch: string, base: string, head: string) {
-    super(`Branch '${branch}' moved from ${base} to ${head}; nothing was committed`)
+  constructor(branch: string, base: string, head: string, message?: string) {
+    super(message ?? `Branch '${branch}' moved from ${base} to ${head}; nothing was committed`)
     this.branch = branch
     this.base = base
     this.head = head

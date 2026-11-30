@@ -1,5 +1,5 @@
 {
-  "description": "Branch and tag names and lifetimes: creating over a taken name or at an unknown commit, reserved and empty names, a worktree on a deleted branch refused at commit, and a branch made again at the same name.",
+  "description": "Branch and tag names and lifetimes: creating over a taken name or at an unknown commit, reserved and empty names, a worktree on a deleted branch refused at commit, a branch made again at the same name, and a delete that names the commit it expects.",
   "clock": 1700000700.0625,
   "steps": [
     { "op": "open", "as": "r" },
@@ -25,10 +25,14 @@
     { "op": "get", "from": "w", "key": "k", "expect": "v" },
     { "op": "branch_create", "repo": "r", "name": "main", "at": "$c1" },
     { "op": "commit", "wt": "w", "expect": { "strategy": "fast_forward", "commit": "$c2" } },
-    { "op": "branches", "repo": "r", "expect": { "main": "$c2", "feature/ünïcode": "$c1" } }
+    { "op": "branches", "repo": "r", "expect": { "main": "$c2", "feature/ünïcode": "$c1" } },
+    { "op": "branch_delete", "repo": "r", "name": "feature/ünïcode", "expected": "$c2", "expect": { "error": "BranchMovedError" } },
+    { "op": "branch_delete", "repo": "r", "name": "nope", "expected": "$c1", "expect": { "error": "UnknownBranchError" } },
+    { "op": "branches", "repo": "r", "expect": { "main": "$c2", "feature/ünïcode": "$c1" } },
+    { "op": "branch_delete", "repo": "r", "name": "feature/ünïcode", "expected": "$c1" },
+    { "op": "branches", "repo": "r", "expect": { "main": "$c2" } }
   ],
   "final": {
-    "__branch_head__feature/ünïcode": "\"72f1ee195be4ece15c1d540481bef0f628ba3534\"",
     "__branch_head__main": "\"a3701117d79fad0bbaa2233a896c099e705ea1cc\"",
     "__branch_head__refs/tags/étiquette": "\"72f1ee195be4ece15c1d540481bef0f628ba3534\"",
     "__branch_head_prev__main": "\"72f1ee195be4ece15c1d540481bef0f628ba3534\"",

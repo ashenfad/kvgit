@@ -437,7 +437,12 @@ async fn run(io: &Io, name: &str, args: &Value, notes: &mut Notes) -> Result<Val
             Value::Null
         }
         "delete_branch" => {
-            refs::delete_branch(io, text(args, "name")?).await?;
+            let expected = match args.get("expected") {
+                None | Some(Value::Null) => None,
+                Some(Value::Str(commit)) => Some(commit.as_str()),
+                Some(_) => return Err(Error::Invalid("\"expected\" isn't a string".into())),
+            };
+            refs::delete_branch(io, text(args, "name")?, expected).await?;
             Value::Null
         }
         "resolve_tag" => opt_str(refs::resolve_tag(io, text(args, "name")?).await?),

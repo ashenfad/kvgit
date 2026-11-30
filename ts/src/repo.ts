@@ -368,10 +368,18 @@ export class Branches {
    * worktrees still holding it read from their heads and throw
    * `UnknownBranchError` on commit.
    *
+   * With `expected`, the branch goes only while it is at that commit,
+   * and otherwise nothing is removed and the call throws
+   * `BranchMovedError`: a caller can remove a branch it made without
+   * removing a commit someone else has put on it since.
+   *
    * @throws UnknownBranchError if there is no such branch.
+   * @throws BranchMovedError if `expected` is given and the branch is at
+   *   another commit.
+   * @throws ConcurrencyError if the branch changed while being deleted.
    */
-  async delete(name: string): Promise<void> {
-    await deleteBranchHead(this.repo.store, name)
+  async delete(name: string, options: { expected?: string } = {}): Promise<void> {
+    await deleteBranchHead(this.repo.store, name, options.expected)
   }
 }
 

@@ -151,9 +151,14 @@ pub async fn create_branch(io: &Io, name: &str, target: &str) -> Result<(), Erro
 /// again at the same commit is indistinguishable, and goes, as with
 /// git's `update-ref -d <ref> <old-oid>`.
 ///
+/// Given `expected`, the delete goes only while the branch is at that
+/// commit, and otherwise fails as a moved branch with nothing removed:
+/// a caller can remove a branch it made without removing a commit
+/// someone else has put on it since.
+///
 /// A delete doesn't wait out a sweep: removing a root from under one
 /// only means the sweep keeps what it reached until the next.
-pub async fn delete_branch(io: &Io, name: &str) -> Result<(), Error> {
+pub async fn delete_branch(io: &Io, name: &str, expected: Option<&str>) -> Result<(), Error> {
     check_branch_name(name)?;
     let head = branch_head(name);
     let Some(current) = io.get_one(&head).await? else {
@@ -161,6 +166,16 @@ pub async fn delete_branch(io: &Io, name: &str) -> Result<(), Error> {
             branch: name.to_string(),
         });
     };
+    if let Some(expected) = expected {
+        let found = loads_str(&current);
+        if found.as_deref() != Some(expected) {
+            return Err(Error::DeleteMoved {
+                branch: name.to_string(),
+                expected: expected.to_string(),
+                head: found.unwrap_or_else(|| String::from_utf8_lossy(&current).into_owned()),
+            });
+        }
+    }
     let cas = Cas {
         expect: vec![(head.clone(), Some(current))],
         writes: vec![],

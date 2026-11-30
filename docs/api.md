@@ -114,7 +114,7 @@ repo.branches.delete("fix")
 | `branches[name]` | `str` | The commit a branch points at. `UnknownBranchError` (a `KeyError`) if missing; `CorruptHeadError` if its HEAD is damaged beyond recovery — from `get()` too, since damage is not absence. |
 | `name in branches`, `iter`, `len`, `get`, `keys`, `items`, `values` | | The `Mapping` protocol; iteration is by name, sorted |
 | `create(name, at=None)` | `str` | Create a branch at commit `at` (default: the empty root commit); returns that commit. `BranchExistsError` if taken, `UnknownCommitError` if `at` is not in the store. |
-| `delete(name)` | `None` | Delete any branch, including the last one and one with open worktrees. Removes its HEAD and HEAD backup; its commits become collectable at the next [`gc()`](#garbage-collection). `UnknownBranchError` if missing; `ConcurrencyError`, with nothing removed, if the branch moved or was recreated elsewhere between the read and the removal. A branch recreated at the same commit is indistinguishable and is deleted, as with git's `update-ref -d <ref> <old-oid>`. |
+| `delete(name, *, expected=None)` | `None` | Delete any branch, including the last one and one with open worktrees. Removes its HEAD and HEAD backup; its commits become collectable at the next [`gc()`](#garbage-collection). `UnknownBranchError` if missing; `ConcurrencyError`, with nothing removed, if the branch moved or was recreated elsewhere between the read and the removal. A branch recreated at the same commit is indistinguishable and is deleted, as with git's `update-ref -d <ref> <old-oid>`. With `expected`, the branch goes only while it is at that commit, and otherwise `BranchMovedError` is raised with nothing removed: a caller removes a branch it made without removing what someone has committed to it since. |
 
 Moving a branch is a worktree's job: `Worktree.reset(commit)`, or a commit or merge.
 
@@ -658,7 +658,7 @@ Every error kvgit raises about the state of a store derives from `KvgitError`, s
 | Error | Raised when |
 |-------|-------------|
 | `ConcurrencyError` | A commit keeps losing the race to publish (below), or `branches.delete` / `tags.delete` found the head changed under it |
-| `BranchMovedError` | A `ConcurrencyError`: a `commit(on_moved="raise")` found the branch moved past the worktree's head. `branch`, `base` and `head` (the tip it found) are attributes |
+| `BranchMovedError` | A `ConcurrencyError`: a `commit(on_moved="raise")` found the branch moved past the worktree's head, or a `branches.delete(name, expected=)` found the branch at another commit. `branch`, `base` (the head the call expected) and `head` (the tip it found) are attributes |
 | `MergeConflict` | A merge leaves keys no rule resolves (below) |
 | `UnknownBranchError` | A branch does not exist — `worktree`, `branches[name]`, `branches.delete`, `snapshot(branch=)`, `log(branch=)`, `merge(branch=)`, a commit, merge, `reset` or `refresh` on a deleted branch |
 | `UnknownTagError` | A tag does not exist — `tags[name]`, `tags.delete`, `tags.info`, `snapshot(tag=)`, `log(tag=)` |

@@ -537,7 +537,10 @@ class Run:
         )
 
     def op_branch_delete(self, step: dict) -> None:
-        self.repo(step).branches.delete(step["name"])
+        expected = step.get("expected")
+        self.repo(step).branches.delete(
+            step["name"], expected=self.arg(expected) if expected is not None else None
+        )
 
     def op_repair_head(self, step: dict) -> str | None:
         return self.repo(step).repair_head(step["name"])
