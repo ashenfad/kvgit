@@ -101,16 +101,16 @@ class Disk(KVStore):
         """No connections yet, and a lock guarding the list of them."""
         self._local = threading.local()
         self._lock = threading.Lock()
-        self._connections: list[tuple[threading.Thread, sqlite3.Connection]] = []
+        self._connections: list[tuple[threading.Thread, _Connection]] = []
 
-    def _db(self) -> sqlite3.Connection:
+    def _connection(self) -> "_Connection":
         """This thread's connection, opened on first use. Opening one
         closes those of threads that have ended, so the store holds one
         per live thread however many come and go."""
-        db = getattr(self._local, "db", None)
-        if db is None:
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
             # Only this thread runs statements on it; ``close`` may close
-            # it from another.
+            # it from another, once it holds the connection's guard.
             db = sqlite3.connect(
                 self.path,
                 timeout=_BUSY_TIMEOUT,
@@ -120,35 +120,54 @@ class Disk(KVStore):
             db.execute(f"PRAGMA page_size={_PAGE_SIZE}")
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA synchronous=NORMAL")
-            self._local.db = db
+            conn = _Connection(db)
+            # Under the lock, so the connection lands in the same
+            # generation of thread-locals and list that ``close`` swaps.
             with self._lock:
+                self._local.conn = conn
                 ended = [c for t, c in self._connections if not t.is_alive()]
                 self._connections = [
                     (t, c) for t, c in self._connections if t.is_alive()
                 ]
-                self._connections.append((threading.current_thread(), db))
+                self._connections.append((threading.current_thread(), conn))
+            # An ended thread runs no statement, so these close at once.
             for c in ended:
                 c.close()
-        return db
+        return conn
+
+    @contextmanager
+    def _use(self) -> Iterator[sqlite3.Connection]:
+        """This thread's connection, held for the block: ``close`` waits
+        for the block to end before closing it. A connection that
+        ``close`` took first is passed over for a new one, so a call
+        that races ``close`` runs whole on one side of it."""
+        while True:
+            conn = self._connection()
+            with conn.guard:
+                if not conn.closed:
+                    yield conn.db
+                    return
 
     @contextmanager
     def _write(self) -> Iterator[sqlite3.Connection]:
         """One write transaction, holding the write lock from its start."""
-        db = self._db()
-        db.execute("BEGIN IMMEDIATE")
-        try:
-            yield db
-            db.execute("COMMIT")
-        except BaseException:
-            # A COMMIT SQLite refused can leave the transaction open.
-            if db.in_transaction:
-                db.execute("ROLLBACK")
-            raise
+        with self._use() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                yield db
+                db.execute("COMMIT")
+            except BaseException:
+                # A COMMIT SQLite refused can leave the transaction open.
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
 
-    def _rows(self, sql: str, keys: list[str]) -> Iterator[tuple[str, bytes]]:
+    @staticmethod
+    def _rows(
+        db: sqlite3.Connection, sql: str, keys: list[str]
+    ) -> Iterator[tuple[str, bytes]]:
         """``sql``'s rows for ``keys``, a batch of them per statement;
         ``sql`` holds one ``{}`` for the batch's placeholders."""
-        db = self._db()
         for start in range(0, len(keys), _BATCH):
             batch = keys[start : start + _BATCH]
             yield from db.execute(sql.format(",".join("?" * len(batch))), batch)
@@ -156,31 +175,34 @@ class Disk(KVStore):
     # ---- reads ----
 
     def get(self, key: str) -> bytes | None:
-        row = self._db().execute("SELECT v FROM kv WHERE k = ?", (key,)).fetchone()
+        with self._use() as db:
+            row = db.execute("SELECT v FROM kv WHERE k = ?", (key,)).fetchone()
         return None if row is None else row[0]
 
     def get_many(self, *args) -> Mapping[str, bytes]:
         keys = list(dict.fromkeys(self._normalize_keys(args)))
-        return dict(self._rows("SELECT k, v FROM kv WHERE k IN ({})", keys))
+        with self._use() as db:
+            return dict(self._rows(db, "SELECT k, v FROM kv WHERE k IN ({})", keys))
 
     def items(self) -> Iterable[tuple[str, bytes]]:
-        return self._db().execute("SELECT k, v FROM kv ORDER BY k").fetchall()
+        with self._use() as db:
+            return db.execute("SELECT k, v FROM kv ORDER BY k").fetchall()
 
     def keys(self, prefix: str = "") -> Iterable[str]:
         upper = prefix_upper_bound(prefix)
-        if upper is None:
-            rows = self._db().execute("SELECT k FROM kv WHERE k >= ?", (prefix,))
-        else:
-            rows = self._db().execute(
-                "SELECT k FROM kv WHERE k >= ? AND k < ?", (prefix, upper)
-            )
-        return [k for (k,) in rows.fetchall()]
+        with self._use() as db:
+            if upper is None:
+                rows = db.execute("SELECT k FROM kv WHERE k >= ?", (prefix,))
+            else:
+                rows = db.execute(
+                    "SELECT k FROM kv WHERE k >= ? AND k < ?", (prefix, upper)
+                )
+            return [k for (k,) in rows.fetchall()]
 
     def __contains__(self, key: str) -> bool:
-        return (
-            self._db().execute("SELECT 1 FROM kv WHERE k = ?", (key,)).fetchone()
-            is not None
-        )
+        with self._use() as db:
+            row = db.execute("SELECT 1 FROM kv WHERE k = ?", (key,)).fetchone()
+        return row is not None
 
     # ---- writes ----
 
@@ -223,7 +245,7 @@ class Disk(KVStore):
         removes = self._check_batch(writes, removes)
         with self._write() as db:
             found = dict(
-                self._rows("SELECT k, v FROM kv WHERE k IN ({})", list(expected))
+                self._rows(db, "SELECT k, v FROM kv WHERE k IN ({})", list(expected))
             )
             if any(found.get(k) != v for k, v in expected.items()):
                 return False
@@ -239,12 +261,17 @@ class Disk(KVStore):
 
     def close(self) -> None:
         """Close every connection this store opened. A short-lived store
-        (a one-off sweep, a teardown) closes so its files are released."""
+        (a one-off sweep, a teardown) closes so its files are released.
+
+        A call another thread is running finishes first: each connection
+        closes once the call on it ends. A call made after ``close``
+        opens a new connection, so a closed store still works.
+        """
         with self._lock:
             connections, self._connections = self._connections, []
             self._local = threading.local()
-        for _, db in connections:
-            db.close()
+        for _, conn in connections:
+            conn.close()
 
     # ---- importing ----
 
@@ -307,6 +334,29 @@ class Disk(KVStore):
         finally:
             os.remove(partial)
         return cls(destination)
+
+
+class _Connection:
+    """One thread's SQLite connection and the guard its calls hold.
+
+    CPython's ``sqlite3`` lets go of the GIL while SQLite runs a
+    statement, and a connection closed from another thread meanwhile
+    can crash the process rather than raise; closing under the guard
+    waits for the statement instead.
+    """
+
+    __slots__ = ("closed", "db", "guard")
+
+    def __init__(self, db: sqlite3.Connection) -> None:
+        self.db = db
+        # Re-entrant: a write transaction reads under the guard it holds.
+        self.guard = threading.RLock()
+        self.closed = False
+
+    def close(self) -> None:
+        with self.guard:
+            self.closed = True
+            self.db.close()
 
 
 def _diskcache_rows(
