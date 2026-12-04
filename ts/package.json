@@ -1,6 +1,6 @@
 {
   "name": "@agex-ts/kvgit",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Versioned key-value store with branches, commits, and three-way merges, on the same Rust core (as WebAssembly) and v4 storage format as Python's kvgit.",
   "publishConfig": {
     "access": "public"
