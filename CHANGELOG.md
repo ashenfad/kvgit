@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Closing a `Disk` no longer crashes a thread reading through it.** `Disk.close()` waits for any call another thread is running before it closes that thread's connection, where closing one mid-statement could kill the process with a segmentation fault (#162).
+
 ## [0.5.1] - 2026-11-30
 
 ### Added

@@ -5,6 +5,8 @@ import os
 import shutil
 import signal
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 from collections.abc import Iterable, Mapping
@@ -144,19 +146,17 @@ class TestDiskFiles:
 
     def test_keys_by_prefix_reads_the_index(self, disk_store):
         store, _ = disk_store
-        plan = (
-            store._db()
-            .execute(
+        with store._use() as db:
+            plan = db.execute(
                 "EXPLAIN QUERY PLAN SELECT k FROM kv WHERE k >= ? AND k < ?", ("a", "b")
-            )
-            .fetchall()
-        )
+            ).fetchall()
         assert "SEARCH" in str(plan)
 
     def test_a_refused_commit_leaves_the_connection_usable(self, disk_store):
         store, _ = disk_store
         store.set("k", b"old")
-        real = store._db()
+        conn = store._connection()
+        real = conn.db
 
         class RefusesCommit:
             def __getattr__(self, name):
@@ -167,10 +167,10 @@ class TestDiskFiles:
                     raise sqlite3.OperationalError("disk I/O error")
                 return real.execute(sql, *args)
 
-        store._local.db = RefusesCommit()
+        conn.db = RefusesCommit()
         with pytest.raises(sqlite3.OperationalError):
             store.set("k", b"new")
-        store._local.db = real
+        conn.db = real
         assert not real.in_transaction
         assert store.get("k") == b"old"
         store.set("k", b"newer")
@@ -205,6 +205,68 @@ class TestDiskFiles:
         store.set("k", b"v")
         store.close()
         assert store.get("k") == b"v"
+
+    def test_close_waits_for_a_call_in_progress(self, disk_store):
+        store, _ = disk_store
+        store.set("k", b"v")
+        inside, release = threading.Event(), threading.Event()
+
+        def hold():
+            with store._use() as db:
+                inside.set()
+                release.wait()
+                assert db.execute("SELECT v FROM kv").fetchone() == (b"v",)
+
+        holder = threading.Thread(target=hold)
+        holder.start()
+        inside.wait()
+        closer = threading.Thread(target=store.close)
+        closer.start()
+        closer.join(0.2)
+        assert closer.is_alive()
+        release.set()
+        holder.join()
+        closer.join()
+        assert store._connections == []
+        assert store.get("k") == b"v"
+
+    def test_close_while_threads_read_does_not_crash(self, tmp_path):
+        # CPython's sqlite3 can segfault when a connection closes while
+        # another thread steps a statement on it, so run it apart.
+        script = f"""
+import threading, time
+from kvgit.kv.disk import Disk
+
+disk = Disk({str(tmp_path)!r})
+keys = [f"k{{i:05d}}" for i in range(20000)]
+disk.set_many({{k: b"x" * 1024 for k in keys}})
+stop = threading.Event()
+errors = []
+
+def read():
+    while not stop.is_set():
+        try:
+            assert len(disk.get_many(keys)) == len(keys)
+        except Exception as e:
+            errors.append(repr(e))
+
+readers = [threading.Thread(target=read) for _ in range(4)]
+for t in readers:
+    t.start()
+deadline = time.time() + 1.5
+while time.time() < deadline:
+    time.sleep(0.002)
+    disk.close()
+stop.set()
+for t in readers:
+    t.join()
+print(sorted(set(errors)))
+"""
+        proc = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True, timeout=60
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout.strip() == "[]"
 
 
 def _bump(directory: str, times: int) -> None:
