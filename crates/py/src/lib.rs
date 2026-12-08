@@ -694,6 +694,8 @@ mod _core {
     /// - `("get", keys)`: a dict of the stored values, absent ones left
     ///   out.
     /// - `("scan", prefix)`: the stored keys starting with `prefix`.
+    /// - `("items", prefix)`: a dict of every stored key starting with
+    ///   `prefix` and its value.
     /// - `("cas", expect, writes, removes)`: whether the batch landed.
     ///   `expect` and `writes` are lists of `(key, bytes)`; an expected
     ///   `None` means absent, and a write of `None` writes the bytes the
@@ -792,7 +794,9 @@ mod _core {
         }
         let reply = reply.ok_or_else(|| PyValueError::new_err("a request needs a reply"))?;
         Ok(match asked {
-            Request::Get(_) => Reply::Values(bytes_of(reply.cast::<PyDict>()?)?),
+            Request::Get(_) | Request::Items(_) => {
+                Reply::Values(bytes_of(reply.cast::<PyDict>()?)?)
+            }
             Request::Check(_) => Reply::Refused(reply.extract()?),
             Request::Owner => Reply::Owner(reply.extract()?),
             Request::Scan(_) => Reply::Keys(
@@ -837,6 +841,7 @@ mod _core {
         match request {
             Request::Get(keys) => ("get", PyList::new(py, keys)?).into_pyobject(py),
             Request::Scan(prefix) => ("scan", prefix).into_pyobject(py),
+            Request::Items(prefix) => ("items", prefix).into_pyobject(py),
             Request::Cas(Cas {
                 expect,
                 writes,

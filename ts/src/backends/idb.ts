@@ -355,22 +355,18 @@ export class IndexedDB implements KVStore {
   async *items(prefix?: string): AsyncIterable<readonly [string, Uint8Array]> {
     const { store, tx } = this.#tx('readonly')
     const range = prefix !== undefined ? prefixRange(prefix) : null
-    const collected = await new Promise<Array<[string, Uint8Array]>>((resolve, reject) => {
-      const items: Array<[string, Uint8Array]> = []
-      const req = range !== null ? store.openCursor(range) : store.openCursor()
-      req.onsuccess = () => {
-        const cursor = req.result
-        if (cursor) {
-          items.push([String(cursor.key), cursor.value as Uint8Array])
-          cursor.continue()
-        } else {
-          resolve(items)
-        }
-      }
-      req.onerror = () => reject(req.error)
+    // Keys and values come from two bulk reads over the same range in
+    // one transaction, which both return in key order: far fewer
+    // callbacks than a cursor step per row.
+    const [keys, values] = await new Promise<[IDBValidKey[], unknown[]]>((resolve, reject) => {
+      const keysReq = range !== null ? store.getAllKeys(range) : store.getAllKeys()
+      const valuesReq = range !== null ? store.getAll(range) : store.getAll()
+      keysReq.onerror = () => reject(keysReq.error)
+      valuesReq.onerror = () => reject(valuesReq.error)
+      valuesReq.onsuccess = () => resolve([keysReq.result, valuesReq.result])
       tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'))
     })
-    for (const item of collected) yield item
+    for (let i = 0; i < keys.length; i++) yield [String(keys[i]), values[i] as Uint8Array]
   }
 
   async clear(): Promise<void> {

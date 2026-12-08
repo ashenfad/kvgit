@@ -52,6 +52,13 @@ impl Store {
                     .filter_map(|k| self.data.get(&k).map(|v| (k, v.clone())))
                     .collect(),
             ),
+            Request::Items(prefix) => Reply::Values(
+                self.data
+                    .iter()
+                    .filter(|(k, _)| k.starts_with(&prefix))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+            ),
             Request::Scan(prefix) => Reply::Keys(
                 self.data
                     .keys()
