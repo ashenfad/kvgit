@@ -116,6 +116,8 @@ def steps(
                 reply = _read(store, request[1], held)
             elif kind == "scan":
                 reply = list(store.keys(request[1]))
+            elif kind == "items":
+                reply = store.get_many(list(store.keys(request[1])))
             elif kind == "cas":
                 _, expect, writes, removes = request
                 values = {k: held[k] if v is None else v for k, v in writes}

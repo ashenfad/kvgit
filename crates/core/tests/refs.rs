@@ -21,6 +21,9 @@ const T0: f64 = 1_700_000_000.5;
 struct Store {
     data: BTreeMap<String, Vec<u8>>,
     clock: f64,
+    /// Answer range reads with nothing, as a store wrapper that doesn't
+    /// pass them on would.
+    blind_ranges: bool,
 }
 
 impl Store {
@@ -28,6 +31,7 @@ impl Store {
         Store {
             data: BTreeMap::new(),
             clock: T0,
+            blind_ranges: false,
         }
     }
 
@@ -52,6 +56,13 @@ impl Store {
             Request::Get(keys) => Reply::Values(
                 keys.into_iter()
                     .filter_map(|k| self.data.get(&k).map(|v| (k, v.clone())))
+                    .collect(),
+            ),
+            Request::Items(prefix) => Reply::Values(
+                self.data
+                    .iter()
+                    .filter(|(k, _)| !self.blind_ranges && k.starts_with(&prefix))
+                    .map(|(k, v)| (k.clone(), v.clone()))
                     .collect(),
             ),
             Request::Scan(prefix) => Reply::Keys(
@@ -481,6 +492,21 @@ fn a_sweep_renews_its_lease_while_it_runs() {
     assert!(renewals > 1, "the lease was renewed {renewals} times");
     assert!(!store.data.contains_key(&commit_root(B)));
     assert_eq!(lease_expires(&store.data[GC_LEASE_KEY]), 0.0);
+}
+
+#[test]
+fn a_sweep_reads_by_key_what_a_range_read_left_out() {
+    // A is live only as C's parent. A range read that answers nothing
+    // must not leave C without parents, and A to be swept.
+    let mut store = with_an_orphan();
+    store.commit(C, &[A], T0 + 2.0);
+    store.head("main", C);
+    store.blind_ranges = true;
+    let result = store.run(sweep(10.0), |_, _| {});
+    assert_eq!(result, Ok(Value::Int(1)));
+    assert!(store.data.contains_key(&commit_root(A)));
+    assert!(store.data.contains_key(&commit_root(C)));
+    assert!(!store.data.contains_key(&commit_root(B)));
 }
 
 #[test]

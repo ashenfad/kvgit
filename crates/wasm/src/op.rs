@@ -21,7 +21,7 @@ use wasm_bindgen::prelude::*;
 /// An operation of the core in progress, started by name (see
 /// `kvgit_core::ops`) or by `Op.commit`. Each `reply*` call (and the
 /// first, `start`), passing wall time, returns the kind of the next
-/// request (`"get"`, `"scan"`, `"cas"`, `"wait"`, `"merge"`,
+/// request (`"get"`, `"scan"`, `"items"`, `"cas"`, `"wait"`, `"merge"`,
 /// `"recover"`, `"now"`, `"emit"`) or `"done"`; `requestJson` and `requestData`
 /// describe the request, and `outcome` the result.
 #[wasm_bindgen]
@@ -212,6 +212,7 @@ fn kind(request: &Request) -> &'static str {
     match request {
         Request::Get(_) => "get",
         Request::Scan(_) => "scan",
+        Request::Items(_) => "items",
         Request::Cas(_) => "cas",
         Request::Wait(_) => "wait",
         Request::Merge(_) => "merge",
@@ -431,7 +432,7 @@ impl Op {
         let mut out = String::new();
         match asked {
             Request::Get(keys) => json_list(&mut out, keys),
-            Request::Scan(prefix) => write_string(&mut out, prefix),
+            Request::Scan(prefix) | Request::Items(prefix) => write_string(&mut out, prefix),
             Request::Cas(cas) => {
                 out.push_str("{\"expect\":[");
                 for (i, (k, v)) in cas.expect.iter().enumerate() {

@@ -45,6 +45,10 @@ pub enum Request {
     /// Every stored key starting with this prefix, in any order.
     /// Answered [`Reply::Keys`].
     Scan(String),
+    /// Every stored key starting with this prefix, with its value.
+    /// Answered [`Reply::Values`]. One read of a whole namespace, for a
+    /// host that can range over its keys.
+    Items(String),
     /// One atomic write, landing only if every expected key holds what
     /// is expected (`None`: absent). Answered [`Reply::Landed`].
     Cas(Cas),
@@ -280,6 +284,19 @@ impl Io {
             }
             Reply::Failed => Err(HostFailed),
             other => panic!("a scan answered with {other:?}"),
+        }
+    }
+
+    /// Every stored key starting with `prefix`, with its value, read
+    /// past the content cache: for records, which it doesn't hold.
+    pub async fn items(&self, prefix: &str) -> Result<HashMap<String, Vec<u8>>, HostFailed> {
+        match self.ask(Request::Items(prefix.to_string())).await {
+            Reply::Values(mut found) => {
+                found.retain(|k, _| k.starts_with(prefix));
+                Ok(found)
+            }
+            Reply::Failed => Err(HostFailed),
+            other => panic!("a range read answered with {other:?}"),
         }
     }
 

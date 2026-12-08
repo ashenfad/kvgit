@@ -94,4 +94,5 @@ class View extends Memory {
     removes?: Iterable<string>,
   ) => this.backend.casMany(expected, writes, removes)
   override keys = (prefix?: string) => this.backend.keys(prefix)
+  override items = (prefix?: string) => this.backend.items(prefix)
 }

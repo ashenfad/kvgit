@@ -360,6 +360,14 @@ async function perform(
       const keys = JSON.stringify([...found.keys()])
       return (wall) => op.replyValues(wall, keys, data, lengths)
     }
+    case 'items': {
+      const found = new Map<string, Uint8Array>()
+      for await (const [k, v] of store.items(JSON.parse(op.requestJson()) as string))
+        found.set(k, v)
+      const [data, lengths] = pack(found.values())
+      const keys = JSON.stringify([...found.keys()])
+      return (wall) => op.replyValues(wall, keys, data, lengths)
+    }
     case 'scan': {
       const keys: string[] = []
       for await (const key of store.keys(JSON.parse(op.requestJson()) as string)) keys.push(key)

@@ -991,6 +991,13 @@ impl Run {
                     .filter_map(|k| self.store.get(&k).map(|v| (k, v.clone())))
                     .collect(),
             ),
+            Request::Items(prefix) => Reply::Values(
+                self.store
+                    .iter()
+                    .filter(|(k, _)| k.starts_with(&prefix))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+            ),
             Request::Scan(prefix) => Reply::Keys(
                 self.store
                     .keys()
