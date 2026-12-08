@@ -273,7 +273,8 @@ impl Run {
         let extra: Vec<&String> = self
             .store
             .keys()
-            .filter(|k| !expected.contains_key(*k))
+            // Added lists are new beside the corpus, which predates them.
+            .filter(|k| !expected.contains_key(*k) && !k.starts_with("__added__"))
             .collect();
         assert!(
             extra.is_empty(),

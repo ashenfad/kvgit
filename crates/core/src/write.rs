@@ -21,8 +21,8 @@ use crate::history::{self, decode_record, generations, merge_base};
 use crate::json::Value;
 use crate::keyset::Entry;
 use crate::layout::{
-    EMPTY_HASH, GC_LEASE_KEY, STORAGE_VERSION_KEY, branch_head, branch_head_prev, commit_root,
-    commit_time, in_flight_key, info_key, parent_commit, parent_gens,
+    EMPTY_HASH, GC_LEASE_KEY, STORAGE_VERSION_KEY, added_key, branch_head, branch_head_prev,
+    commit_root, commit_time, in_flight_key, info_key, parent_commit, parent_gens,
 };
 use crate::lease::{IN_FLIGHT_TTL, stamp_version_at_least, try_land, under_lease, wait_for_gc};
 use crate::machine::{Cas, Io, Write};
@@ -491,6 +491,17 @@ impl<'a> Writer<'a> {
         let current = self.current.clone();
         let root = self.root_of(&current).await?;
         let shape = self.args.shape.clone();
+        // What the commit adds beyond the tree it is built on, which is
+        // one of its parents' (a three-way commit's second): the nodes
+        // the update writes, and what every updated entry names. An
+        // entry unchanged from the parent's is listed too; listing more
+        // than was added is safe, listing less is not.
+        let mut added_blobs: Vec<Value> = Vec::with_capacity(updates.len());
+        let mut added_chunks: Vec<Value> = Vec::new();
+        for (_, entry) in &updates {
+            added_blobs.push(Value::Str(entry.blob.clone()));
+            added_chunks.extend(entry.chunks.iter().map(|c| Value::Str(c.clone())));
+        }
         let encoded = updates.into_iter().map(|(k, e)| (k, e.encode())).collect();
         let updated = tree::update(
             self.io.clone(),
@@ -504,6 +515,11 @@ impl<'a> Writer<'a> {
         // Once landed, the nodes are stored like any other, and the
         // shape's memo or the content cache holds them, decoded, for the
         // reads that follow.
+        let added_nodes: Vec<Value> = updated
+            .nodes
+            .iter()
+            .map(|(hash, _)| Value::Str(hash.clone()))
+            .collect();
         let mut landed_nodes = Vec::with_capacity(updated.nodes.len());
         let mut landed_bytes = 0;
         for ((hash, bytes), node) in updated.nodes.into_iter().zip(updated.decoded) {
@@ -538,6 +554,14 @@ impl<'a> Writer<'a> {
         if let Some(info) = info {
             writes.insert(info_key(&hash), Write::Bytes(dumps(info)));
         }
+        writes.insert(
+            added_key(&hash),
+            Write::Bytes(dumps(&Value::Object(vec![
+                ("b".into(), Value::Array(added_blobs)),
+                ("c".into(), Value::Array(added_chunks)),
+                ("n".into(), Value::Array(added_nodes)),
+            ]))),
+        );
         if !self.stamped {
             stamp_version_at_least(self.io, BLOB_STORAGE_VERSION).await?;
             self.stamped = true;

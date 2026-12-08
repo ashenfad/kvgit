@@ -35,7 +35,8 @@ const b64 = (v: Uint8Array): string => Buffer.from(v).toString('base64')
 
 async function dump(store: Memory): Promise<Record<string, string>> {
   const out: Record<string, string> = {}
-  for await (const [k, v] of store.items()) out[k] = b64(v)
+  // Added lists are new beside the golden history, which predates them.
+  for await (const [k, v] of store.items()) if (!k.startsWith('__added__')) out[k] = b64(v)
   return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : 1)))
 }
 

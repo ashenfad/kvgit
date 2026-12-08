@@ -22,7 +22,11 @@ describe('corpus', () => {
         return
       }
       expect(scenario.final, `${scenarioId(path)} has no final store; record it`).toBeDefined()
-      expect(final).toEqual(scenario.final)
+      // Added lists are new beside the corpus, which predates them.
+      const withoutLists = Object.fromEntries(
+        Object.entries(final).filter(([k]) => !k.startsWith('__added__')),
+      )
+      expect(withoutLists).toEqual(scenario.final)
     })
   }
 })

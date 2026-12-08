@@ -22,14 +22,14 @@ use crate::history::decode_parents;
 use crate::json::Value;
 use crate::keyset::Entry;
 use crate::layout::{
-    BLOB_PREFIX, BRANCH_HEAD_PREFIX, COMMIT_ROOT_PREFIX, EMPTY_HASH, GC_LEASE_KEY,
-    IN_FLIGHT_PREFIX, commit_root, commit_time, info_key, parent_commit, parent_gens,
+    ADDED_PREFIX, BLOB_PREFIX, BRANCH_HEAD_PREFIX, COMMIT_ROOT_PREFIX, EMPTY_HASH, GC_LEASE_KEY,
+    IN_FLIGHT_PREFIX, added_key, commit_root, commit_time, info_key, parent_commit, parent_gens,
 };
 use crate::lease::{lease_expiry, released, wait_for_gc};
 use crate::machine::{Cas, Io, Write};
 use crate::store::{dumps, loads_str, safe_loads};
 use crate::tree::{Shape, walk_many};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Where chunks live: content a value refers to beside its blob.
 pub const CHUNK_PREFIX: &str = "kvgit:chunk:";
@@ -218,45 +218,29 @@ impl Marks {
         Ok(())
     }
 
-    /// Mark every commit `tips` reach, then everything their trees hold.
-    /// History goes first, a level of it per read, and then every tree
-    /// at once, so the trees' shared structure is read once.
-    async fn reached(
-        &mut self,
-        io: &Io,
-        shape: &Shape,
-        tips: Vec<String>,
-        lease: &mut Held,
-    ) -> Result<(), Error> {
-        let mut frontier: Vec<String> = tips
-            .into_iter()
-            .filter(|c| !self.commits.contains(c))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let mut roots = Vec::new();
-        while !frontier.is_empty() {
-            lease.keep(io).await?;
-            self.commits.extend(frontier.iter().cloned());
-            let keys = frontier
+    /// Mark what a commit's added list names; false, marking nothing,
+    /// for a list that doesn't read as one, whose commit is walked.
+    fn list(&mut self, list: &Value) -> bool {
+        let field = |name: &str| match list.get(name) {
+            Some(Value::Array(items)) => Some(items),
+            _ => None,
+        };
+        let (Some(nodes), Some(blobs), Some(chunks)) = (field("n"), field("b"), field("c")) else {
+            return false;
+        };
+        let strs = |items: &Vec<Value>| -> Vec<String> {
+            items
                 .iter()
-                .flat_map(|c| [parent_commit(c), commit_root(c)])
-                .collect();
-            let found = io.get(keys).await?;
-            let mut next = BTreeSet::new();
-            for c in &frontier {
-                if let Some(root) = found.get(&commit_root(c)).and_then(|r| loads_str(r)) {
-                    roots.push(root);
-                }
-                for parent in decode_parents(found.get(&parent_commit(c)).map(Vec::as_slice))? {
-                    if !self.commits.contains(&parent) {
-                        next.insert(parent);
-                    }
-                }
-            }
-            frontier = next.into_iter().collect();
-        }
-        self.trees(io, shape, roots, lease).await
+                .filter_map(|v| match v {
+                    Value::Str(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        self.nodes.extend(strs(nodes));
+        self.blobs.extend(strs(blobs));
+        self.chunks.extend(strs(chunks));
+        true
     }
 }
 
@@ -297,7 +281,6 @@ async fn sweep(
             stale.push(key);
         }
     }
-    marks.reached(io, &shape, in_flight, lease).await?;
 
     // Every root is a head, tags included: a tag is a head under the
     // reserved `refs/tags/` name. Heads resolve without the caller's
@@ -312,17 +295,110 @@ async fn sweep(
             tips.push(head);
         }
     }
-    marks.reached(io, &shape, tips, lease).await?;
 
-    // Unreached commits, old enough to go or young enough to keep. One
-    // with no time a number can be read from is left alone.
+    // Every commit and its parents, read at once, so history is walked
+    // in memory rather than a read per generation. The commits with an
+    // added list are known by their keys alone.
     lease.keep(io).await?;
-    let candidates: Vec<String> = io
+    let commits: Vec<String> = io
         .scan(COMMIT_ROOT_PREFIX)
         .await?
         .into_iter()
         .map(|k| k[COMMIT_ROOT_PREFIX.len()..].to_string())
-        .filter(|c| !c.is_empty() && !marks.commits.contains(c))
+        .filter(|c| !c.is_empty())
+        .collect();
+    let listed: HashSet<String> = io
+        .scan(ADDED_PREFIX)
+        .await?
+        .into_iter()
+        .map(|k| k[ADDED_PREFIX.len()..].to_string())
+        .collect();
+    let mut parents: HashMap<String, Vec<String>> = HashMap::with_capacity(commits.len());
+    {
+        let found = io
+            .get(commits.iter().map(|c| parent_commit(c)).collect())
+            .await?;
+        for c in &commits {
+            let record = found.get(&parent_commit(c)).map(Vec::as_slice);
+            parents.insert(c.clone(), decode_parents(record)?);
+        }
+    }
+
+    // Live commits: what in-flight commits and heads reach. A commit the
+    // scan didn't find (one with no root record) has its parents read.
+    let mut stack: Vec<String> = in_flight.into_iter().chain(tips).collect();
+    loop {
+        let mut unknown = BTreeSet::new();
+        while let Some(c) = stack.pop() {
+            if marks.commits.contains(&c) {
+                continue;
+            }
+            match parents.get(&c) {
+                Some(ps) => {
+                    stack.extend(ps.iter().filter(|p| !marks.commits.contains(*p)).cloned());
+                    marks.commits.insert(c);
+                }
+                None => {
+                    unknown.insert(c);
+                }
+            }
+        }
+        if unknown.is_empty() {
+            break;
+        }
+        lease.keep(io).await?;
+        let found = io
+            .get(unknown.iter().map(|c| parent_commit(c)).collect())
+            .await?;
+        for c in unknown {
+            let record = found.get(&parent_commit(&c)).map(Vec::as_slice);
+            parents.insert(c.clone(), decode_parents(record)?);
+            stack.push(c);
+        }
+    }
+
+    // What live commits hold: each one's added list, and for a commit
+    // without one, its tree, walked past what the lists marked. Since a
+    // commit's tree is its list and the tree of a parent, and every
+    // parent of a live commit is live, the two together mark it all.
+    lease.keep(io).await?;
+    let live_listed: Vec<String> = marks
+        .commits
+        .iter()
+        .filter(|c| listed.contains(*c))
+        .cloned()
+        .collect();
+    let mut unlisted: Vec<String> = marks
+        .commits
+        .iter()
+        .filter(|c| !listed.contains(*c))
+        .cloned()
+        .collect();
+    let lists = io
+        .get(live_listed.iter().map(|c| added_key(c)).collect())
+        .await?;
+    for c in live_listed {
+        let read = lists.get(&added_key(&c)).and_then(|r| safe_loads(r));
+        if !read.is_some_and(|list| marks.list(&list)) {
+            unlisted.push(c);
+        }
+    }
+    let found = io
+        .get(unlisted.iter().map(|c| commit_root(c)).collect())
+        .await?;
+    let roots: Vec<String> = unlisted
+        .iter()
+        .filter_map(|c| found.get(&commit_root(c)).and_then(|r| loads_str(r)))
+        .collect();
+    marks.trees(io, &shape, roots, lease).await?;
+
+    // Unreached commits, old enough to go or young enough to keep. One
+    // with no time a number can be read from is left alone.
+    lease.keep(io).await?;
+    let known: HashSet<String> = commits.iter().cloned().collect();
+    let candidates: Vec<String> = commits
+        .into_iter()
+        .filter(|c| !marks.commits.contains(c))
         .collect();
     let records = io
         .get(
@@ -385,7 +461,16 @@ async fn sweep(
             parent_gens(c),
             commit_time(c),
             info_key(c),
+            added_key(c),
         ]);
+    }
+    // A list outlives its commit when a sweep that doesn't know lists
+    // took the commit; it is still true of that commit, but nothing
+    // needs it.
+    for c in &listed {
+        if !known.contains(c) {
+            removals.insert(added_key(c));
+        }
     }
 
     if deep {
