@@ -14,6 +14,7 @@
 //! compare-and-swap expecting the head the commit is based on. A commit
 //! that doesn't publish withdraws its markers, leaving only orphans.
 
+use crate::added::Added;
 use crate::commit::commit_hash;
 use crate::error::Error;
 use crate::head::{Notes, heal_head, latest_head};
@@ -496,11 +497,10 @@ impl<'a> Writer<'a> {
         // the update writes, and what every updated entry names. An
         // entry unchanged from the parent's is listed too; listing more
         // than was added is safe, listing less is not.
-        let mut added_blobs: Vec<Value> = Vec::with_capacity(updates.len());
-        let mut added_chunks: Vec<Value> = Vec::new();
+        let mut added = Added::default();
         for (_, entry) in &updates {
-            added_blobs.push(Value::Str(entry.blob.clone()));
-            added_chunks.extend(entry.chunks.iter().map(|c| Value::Str(c.clone())));
+            added.blobs.push(entry.blob.clone());
+            added.chunks.extend(entry.chunks.iter().cloned());
         }
         let encoded = updates.into_iter().map(|(k, e)| (k, e.encode())).collect();
         let updated = tree::update(
@@ -515,11 +515,7 @@ impl<'a> Writer<'a> {
         // Once landed, the nodes are stored like any other, and the
         // shape's memo or the content cache holds them, decoded, for the
         // reads that follow.
-        let added_nodes: Vec<Value> = updated
-            .nodes
-            .iter()
-            .map(|(hash, _)| Value::Str(hash.clone()))
-            .collect();
+        added.nodes = updated.nodes.iter().map(|(hash, _)| hash.clone()).collect();
         let mut landed_nodes = Vec::with_capacity(updated.nodes.len());
         let mut landed_bytes = 0;
         for ((hash, bytes), node) in updated.nodes.into_iter().zip(updated.decoded) {
@@ -554,14 +550,7 @@ impl<'a> Writer<'a> {
         if let Some(info) = info {
             writes.insert(info_key(&hash), Write::Bytes(dumps(info)));
         }
-        writes.insert(
-            added_key(&hash),
-            Write::Bytes(dumps(&Value::Object(vec![
-                ("b".into(), Value::Array(added_blobs)),
-                ("c".into(), Value::Array(added_chunks)),
-                ("n".into(), Value::Array(added_nodes)),
-            ]))),
-        );
+        writes.insert(added_key(&hash), Write::Bytes(added.encode()));
         if !self.stamped {
             stamp_version_at_least(self.io, BLOB_STORAGE_VERSION).await?;
             self.stamped = true;

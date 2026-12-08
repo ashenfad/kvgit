@@ -88,11 +88,35 @@ async function scenario(seed, ops, dropShare) {
   let dropped = 0
   for (const k of lists) {
     if (dropShare === 'truncate') {
-      const list = JSON.parse(new TextDecoder().decode(await kv.get(k)))
-      if (list.n.length) { list.n.pop(); await kv.set(k, new TextEncoder().encode(JSON.stringify(list))); dropped++ }
+      const cut = dropLastNode(await kv.get(k))
+      if (cut) { await kv.set(k, cut); dropped++ }
     } else if (r() < dropShare) { await kv.remove(k); dropped++ }
   }
   return { kv, now, stats, lists: lists.length, dropped }
+}
+
+// A list (see crates/core/src/added.rs) without its last node: the
+// version byte, then the node section's count and items.
+function dropLastNode(raw) {
+  let at = 1
+  const leb = () => {
+    let n = 0
+    for (let shift = 0; ; shift += 7) {
+      const b = raw[at++]
+      n += (b & 0x7f) * 2 ** shift
+      if (!(b & 0x80)) return n
+    }
+  }
+  const count = leb()
+  if (count === 0 || count > 127) return null
+  const items = at
+  let last = at
+  for (let i = 0; i < count; i++) {
+    last = at
+    if (raw[at++] === 0) at += 32
+    else at += leb()
+  }
+  return Uint8Array.from([raw[0], count - 1, ...raw.subarray(items, last), ...raw.subarray(at)])
 }
 
 async function copy(from, Mem) {

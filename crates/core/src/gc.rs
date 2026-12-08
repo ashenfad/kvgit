@@ -16,6 +16,7 @@
 //! sweep that stalled past its lease, which a writer may then have
 //! released and written under, removes nothing.
 
+use crate::added::Added;
 use crate::error::Error;
 use crate::head::{Note, Notes, resolve_head};
 use crate::history::decode_parents;
@@ -23,7 +24,8 @@ use crate::json::Value;
 use crate::keyset::Entry;
 use crate::layout::{
     ADDED_PREFIX, BLOB_PREFIX, BRANCH_HEAD_PREFIX, COMMIT_ROOT_PREFIX, EMPTY_HASH, GC_LEASE_KEY,
-    IN_FLIGHT_PREFIX, added_key, commit_root, commit_time, info_key, parent_commit, parent_gens,
+    IN_FLIGHT_PREFIX, PARENT_COMMIT_PREFIX, added_key, commit_root, commit_time, info_key,
+    parent_commit, parent_gens,
 };
 use crate::lease::{lease_expiry, released, wait_for_gc};
 use crate::machine::{Cas, Io, Write};
@@ -220,26 +222,13 @@ impl Marks {
 
     /// Mark what a commit's added list names; false, marking nothing,
     /// for a list that doesn't read as one, whose commit is walked.
-    fn list(&mut self, list: &Value) -> bool {
-        let field = |name: &str| match list.get(name) {
-            Some(Value::Array(items)) => Some(items),
-            _ => None,
-        };
-        let (Some(nodes), Some(blobs), Some(chunks)) = (field("n"), field("b"), field("c")) else {
+    fn list(&mut self, raw: &[u8]) -> bool {
+        let Some(added) = Added::decode(raw) else {
             return false;
         };
-        let strs = |items: &Vec<Value>| -> Vec<String> {
-            items
-                .iter()
-                .filter_map(|v| match v {
-                    Value::Str(s) => Some(s.clone()),
-                    _ => None,
-                })
-                .collect()
-        };
-        self.nodes.extend(strs(nodes));
-        self.blobs.extend(strs(blobs));
-        self.chunks.extend(strs(chunks));
+        self.nodes.extend(added.nodes);
+        self.blobs.extend(added.blobs);
+        self.chunks.extend(added.chunks);
         true
     }
 }
@@ -286,19 +275,14 @@ async fn sweep(
     // reserved `refs/tags/` name. Heads resolve without the caller's
     // recoverer: a sweep must not decide what is live from a guess, so
     // a head that doesn't resolve marks nothing, and its commits stay
-    // young orphans until `min_age` and a repair settle it.
-    let mut tips = Vec::new();
-    for key in io.scan(BRANCH_HEAD_PREFIX).await? {
-        lease.keep(io).await?;
-        let branch = &key[BRANCH_HEAD_PREFIX.len()..];
-        if let Some(head) = resolve_head(io, branch, false, None, notes).await? {
-            tips.push(head);
-        }
-    }
+    // young orphans until `min_age` and a repair settle it. All heads
+    // are read at once, here, and checked against the commit scan below.
+    lease.keep(io).await?;
+    let head_keys = io.scan(BRANCH_HEAD_PREFIX).await?;
+    let mut heads = io.get(head_keys.clone()).await?;
 
     // Every commit and its parents, read at once, so history is walked
-    // in memory rather than a read per generation. The commits with an
-    // added list are known by their keys alone.
+    // in memory rather than a read per generation.
     lease.keep(io).await?;
     let commits: Vec<String> = io
         .scan(COMMIT_ROOT_PREFIX)
@@ -307,20 +291,42 @@ async fn sweep(
         .map(|k| k[COMMIT_ROOT_PREFIX.len()..].to_string())
         .filter(|c| !c.is_empty())
         .collect();
-    let listed: HashSet<String> = io
-        .scan(ADDED_PREFIX)
-        .await?
-        .into_iter()
-        .map(|k| k[ADDED_PREFIX.len()..].to_string())
-        .collect();
+    let known: HashSet<String> = commits.iter().cloned().collect();
     let mut parents: HashMap<String, Vec<String>> = HashMap::with_capacity(commits.len());
     {
-        let found = io
-            .get(commits.iter().map(|c| parent_commit(c)).collect())
-            .await?;
+        lease.keep(io).await?;
+        let mut found = io.items(PARENT_COMMIT_PREFIX).await?;
+        // A host's range read is trusted to save reads, never to decide
+        // what is live: a record it left out is read by key.
+        let missed: Vec<String> = commits
+            .iter()
+            .map(|c| parent_commit(c))
+            .filter(|k| !found.contains_key(k))
+            .collect();
+        if !missed.is_empty() {
+            found.extend(io.get(missed).await?);
+        }
         for c in &commits {
             let record = found.get(&parent_commit(c)).map(Vec::as_slice);
             parents.insert(c.clone(), decode_parents(record)?);
+        }
+    }
+
+    // A head naming a commit the scan found is usable as it stands: no
+    // sweep but this one removes a commit's root. Any other head, absent
+    // commit or unreadable record, resolves the full way, backup and all.
+    let mut tips = Vec::new();
+    for key in head_keys {
+        let raw = heads.remove(&key);
+        match raw.as_deref().and_then(loads_str) {
+            Some(commit) if known.contains(&commit) => tips.push(commit),
+            _ => {
+                lease.keep(io).await?;
+                let branch = &key[BRANCH_HEAD_PREFIX.len()..];
+                if let Some(head) = resolve_head(io, branch, false, Some(raw), notes).await? {
+                    tips.push(head);
+                }
+            }
         }
     }
 
@@ -362,24 +368,15 @@ async fn sweep(
     // commit's tree is its list and the tree of a parent, and every
     // parent of a live commit is live, the two together mark it all.
     lease.keep(io).await?;
-    let live_listed: Vec<String> = marks
-        .commits
-        .iter()
-        .filter(|c| listed.contains(*c))
-        .cloned()
+    let lists = io.items(ADDED_PREFIX).await?;
+    let listed: HashSet<String> = lists
+        .keys()
+        .map(|k| k[ADDED_PREFIX.len()..].to_string())
         .collect();
-    let mut unlisted: Vec<String> = marks
-        .commits
-        .iter()
-        .filter(|c| !listed.contains(*c))
-        .cloned()
-        .collect();
-    let lists = io
-        .get(live_listed.iter().map(|c| added_key(c)).collect())
-        .await?;
-    for c in live_listed {
-        let read = lists.get(&added_key(&c)).and_then(|r| safe_loads(r));
-        if !read.is_some_and(|list| marks.list(&list)) {
+    let live: Vec<String> = marks.commits.iter().cloned().collect();
+    let mut unlisted = Vec::new();
+    for c in live {
+        if !lists.get(&added_key(&c)).is_some_and(|raw| marks.list(raw)) {
             unlisted.push(c);
         }
     }
@@ -395,7 +392,6 @@ async fn sweep(
     // Unreached commits, old enough to go or young enough to keep. One
     // with no time a number can be read from is left alone.
     lease.keep(io).await?;
-    let known: HashSet<String> = commits.iter().cloned().collect();
     let candidates: Vec<String> = commits
         .into_iter()
         .filter(|c| !marks.commits.contains(c))
