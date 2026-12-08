@@ -79,7 +79,14 @@ export class Counting {
     if (this.on) this.log.push({ method: 'scan', n: out.length, cls: prefix ?? '*', ms: this.now() - t0, bytes: 0 })
     yield* out
   }
-  items(prefix) { return this.inner.items(prefix) }
+  async *items(prefix) {
+    const t0 = this.now()
+    const out = []
+    let bytes = 0
+    for await (const kv of this.inner.items(prefix)) { out.push(kv); bytes += kv[1].length }
+    if (this.on) this.log.push({ method: 'items', n: out.length, cls: prefix ?? '*', ms: this.now() - t0, bytes })
+    yield* out
+  }
   clear() { return this.inner.clear() }
 }
 

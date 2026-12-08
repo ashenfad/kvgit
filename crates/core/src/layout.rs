@@ -36,10 +36,9 @@ pub const COMMIT_TIME_PREFIX: &str = "__commit_time__";
 pub const INFO_PREFIX: &str = "__info__";
 pub const TAG_INFO_PREFIX: &str = "__tag_info__";
 pub const IN_FLIGHT_PREFIX: &str = "__inflight__";
-/// Where a commit's added list lives: the tree nodes it wrote and the
-/// blobs and chunks its updated entries name, which together with the
-/// tree of the parent it was built on are everything its tree holds. A sweep marks
-/// from these instead of walking trees; a commit without one is walked.
+/// Where a commit's added list lives (see [`crate::added`]). A sweep
+/// marks from these instead of walking trees; a commit without one is
+/// walked.
 pub const ADDED_PREFIX: &str = "__added__";
 pub const GC_LEASE_KEY: &str = "__gc_lease__";
 pub const SYNC_HEAD_PREFIX: &str = "__sync_head__";
