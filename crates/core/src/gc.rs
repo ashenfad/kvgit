@@ -376,7 +376,8 @@ async fn sweep(
     {
         let mut found = io.items(PARENT_COMMIT_PREFIX).await?;
         // A commit with records but no root lost it to a sweep that
-        // stopped part way; its records go now.
+        // stopped part way, or to damage; its records go now, unless
+        // live history reaches it (below).
         rootless.extend(
             found
                 .keys()
@@ -452,6 +453,10 @@ async fn sweep(
             stack.push(c);
         }
     }
+
+    // A live commit that lost its root keeps its other records: its
+    // parents reach its ancestors, and its list names what it holds.
+    rootless.retain(|c| !marks.commits.contains(c));
 
     // What live commits hold: each one's added list, and for a commit
     // without one, its tree, walked past what other walks went through.
@@ -546,7 +551,7 @@ async fn sweep(
     // that stopped part way took the root alone. What the list names
     // that nothing live holds goes, in case it is the second.
     for c in &listed {
-        if known.contains(c) {
+        if known.contains(c) || marks.commits.contains(c) {
             continue;
         }
         rootless.insert(c.clone());
@@ -622,7 +627,8 @@ struct Removal {
     orphans: BTreeMap<String, Option<String>>,
     /// Keys of blobs, tree nodes and chunks.
     content: BTreeSet<String>,
-    /// Commits whose roots are gone, whose other records are to go.
+    /// Commits whose roots are gone, whose other records are to go,
+    /// none of them reached from a live commit.
     rootless: BTreeSet<String>,
     /// Orphans whose roots went.
     removed: u64,
@@ -835,6 +841,7 @@ async fn recheck(
     // new commits without lists.
     let mut stack = tips;
     let mut visited = HashSet::new();
+    let mut rootless = Vec::new();
     while let Some(c) = stack.pop() {
         if !visited.insert(c.clone()) {
             continue;
@@ -845,6 +852,11 @@ async fn recheck(
         } else if seen.marks.commits.contains(&c) {
             // Live from the start, and so is all it descends from.
             continue;
+        } else if removal.rootless.remove(&c) {
+            // Without its root, reached now: its records stay, and its
+            // list, all that can be marked of it, is read below.
+            seen.marks.commits.insert(c.clone());
+            rootless.push(c.clone());
         }
         // A record that didn't read in bulk is read again now the commit
         // is reached, and is an error if it still doesn't.
@@ -858,6 +870,14 @@ async fn recheck(
             }
         };
         stack.extend(ps);
+    }
+    if !rootless.is_empty() {
+        let lists = io
+            .get(rootless.iter().map(|c| added_key(c)).collect())
+            .await?;
+        for raw in lists.values() {
+            seen.marks.list(raw);
+        }
     }
     seen.marks.commits.extend(fresh);
     seen.marks.trees(io, shape, walk, Some(lease)).await?;
