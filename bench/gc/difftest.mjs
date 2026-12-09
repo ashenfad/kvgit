@@ -49,10 +49,17 @@ async function scenario(seed, ops, dropShare) {
       if (op < 0.45) {
         const w = await wt(b)
         await w.refresh().catch(() => {})
-        for (let k = 0, m = 1 + Math.floor(r() * 3); k < m; k++) w.set(pick(keys), pick(values))
-        if (r() < 0.2) await w.delete(pick(keys))
-        await w.commit()
-        commits.push(w.head); tally('commit')
+        if (r() < 0.25 && commits.includes(w.head)) {
+          // undo the branch's last commit: a tree its grandparent had,
+          // and so nodes an older commit wrote, written again
+          await w.revert(w.head, { onConflict: 'abandon' })
+          commits.push(w.head); tally('undo')
+        } else {
+          for (let k = 0, m = 1 + Math.floor(r() * 3); k < m; k++) w.set(pick(keys), pick(values))
+          if (r() < 0.2) await w.delete(pick(keys))
+          await w.commit()
+          commits.push(w.head); tally('commit')
+        }
       } else if (op < 0.52) {
         // a stale second worktree on the branch: its commit merges three ways
         const stale = await repo.worktree(b)
@@ -85,12 +92,22 @@ async function scenario(seed, ops, dropShare) {
       tally('refused')
     }
   }
-  // older writers: drop a share of the lists
+  // older writers: drop a share of the lists, or ('older') those of the
+  // first half of the commits written, as a store older kvgit began
   const lists = []
   for await (const k of kv.keys('__added__')) lists.push(k)
+  let cutoff = -Infinity
+  const timeOf = async (k) => JSON.parse(new TextDecoder().decode(await kv.get('__commit_time__' + k.slice(9))))
+  if (dropShare === 'older') {
+    const times = []
+    for (const k of lists) times.push(await timeOf(k))
+    cutoff = times.sort((a, b) => a - b)[Math.floor(times.length / 2)]
+  }
   let dropped = 0
   for (const k of lists) {
-    if (dropShare === 'truncate') {
+    if (dropShare === 'older') {
+      if ((await timeOf(k)) < cutoff) { await kv.remove(k); dropped++ }
+    } else if (dropShare === 'truncate') {
       const cut = dropLastNode(await kv.get(k))
       if (cut) { await kv.set(k, cut); dropped++ }
     } else if (r() < dropShare) { await kv.remove(k); dropped++ }
@@ -188,7 +205,7 @@ async function missing(kv, kept) {
 let failures = 0
 const runs = Number(process.argv[2] ?? 30)
 for (let seed = 1; seed <= runs; seed++) {
-  for (const drop of (process.env.MUTATE ? ['truncate'] : [0, 0.3, 1])) {
+  for (const drop of (process.env.MUTATE ? ['truncate'] : [0, 0.3, 1, 'older'])) {
     const { kv, now, stats, lists, dropped } = await scenario(seed * 7919, 160, drop)
     for (const deep of [false, true]) {
       for (const minAge of [300, 0]) {
@@ -225,4 +242,4 @@ for (let seed = 1; seed <= runs; seed++) {
     }
   }
 }
-console.log(failures ? `${failures} FAILURES` : `all ${runs * 3 * 4} pairs of sweeps agree, twice each`)
+console.log(failures ? `${failures} FAILURES` : `all ${runs * 4 * 4} pairs of sweeps agree, twice each`)
