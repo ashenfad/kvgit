@@ -213,19 +213,26 @@ what Python kvgit wrote for it
 ## Garbage collection
 
 Resetting a branch, deleting one, or losing a race leaves commits
-nothing points at. `repo.gc({ minAge, deep, wait, leaseTtl })` (or
-`gcStore(store, opts)` on a raw store) reclaims them, with everything
-only they held: records, blobs and HAMT nodes.
+nothing points at. `repo.gc({ minAge, deep, wait, leaseTtl, pieceKeys })`
+(or `gcStore(store, opts)` on a raw store) reclaims them, with everything
+only they held: records, blobs and HAMT nodes. Each commit stores a short
+list of what it added, so a sweep marks live content from those lists
+rather than walking every tree; a commit older kvgit wrote has none, and
+its tree is walked.
 
 **It is safe beside concurrent writers,** as in Python kvgit:
 
-- A sweep runs under the store's GC lease (`__gc_lease__`, a record
-  with an owner and an expiry). Every write that adds something a sweep
-  must see (a commit's batch, a head, a tag, a synced commit) is
+- A sweep marks without locking anything, then removes in pieces, each
+  under the store's GC lease (`__gc_lease__`, a record with an owner and
+  an expiry), given up between pieces. Every write that adds something
+  a sweep must see (a commit's batch, a head, a tag, a synced commit) is
   conditional on the lease record its writer read after waiting any
-  live sweep out, so it lands before a sweep starts or after it ends,
-  never during. A writer that starts mid-sweep waits, and then lands
-  intact, even holding content an orphan held.
+  live lease out, so it lands between pieces, never during one. Before
+  each piece the sweep reads markers, heads and commits again, so a
+  commit that landed meanwhile is kept intact, even holding content an
+  orphan held. Writers wait out one piece at most (sized to about a
+  tenth of a second; `pieceKeys` fixes it), and a sweep with nothing to
+  remove never takes the lease.
 - A commit's batch carries an in-flight marker (`__inflight__<commit>`)
   that the write publishing its head removes, so a sweep that starts
   between the two keeps it. A marker lapses after ten minutes, which is
@@ -241,7 +248,8 @@ only they held: records, blobs and HAMT nodes.
   and no longer. A running sweep renews it once less than half is
   left. A writer that finds a lease lapsed but never released releases
   it before writing, and a sweep that stalled past its lease then
-  removes nothing and throws `GcBusy`. A second sweep, deep or not,
+  removes nothing more and throws `GcBusy`; the next sweep finishes
+  what it left. A second sweep, deep or not,
   waits for the first, or with `wait: false` throws `GcBusy`.
 - `watchGcWaits(store, listener)` tells a caller when writes to a
   store are held up by a sweep: `listener(true)` when the first

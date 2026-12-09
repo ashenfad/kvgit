@@ -29,11 +29,12 @@ sorted (`sort_keys=True`).
 | `__parent_gens__<commit>` | Each parent's generation, in the same order. Absent on commits written before v4 and on the root commit. |
 | `__commit_time__<commit>` | Seconds since the epoch, a float. |
 | `__info__<commit>` | The caller's info object, when given. |
+| `__added__<commit>` | The commit's [added list](#added-lists), in binary. Absent on commits older kvgit wrote. |
 | `kvgit:keyset:<hash>` | A tree node, keyed by the SHA-256 of its bytes. |
 | `kvgit:blob:<sha256>` | A value's bytes, keyed by the SHA-256 of those bytes. |
 | `kvgit:chunk:<hash>` | A chunk of a chunked value (Python's scientific codec). |
 | `<commit>:<key>` | A value written before v4, keyed by the commit that wrote it. Read, never written. |
-| `__gc_lease__` | `{"owner": <string>, "expires": <float>}`: the lease every sweep runs under. |
+| `__gc_lease__` | `{"owner": <string>, "expires": <float>}`: the lease a sweep holds while it removes. |
 | `__inflight__<commit>` | The time (a float) a written, not yet published commit's protection lapses. |
 | `__sync_head__<branch>` | The commit a branch last synced to, for remotes without an id. |
 | `__sync_head_at__<branch>/<remote>` | The same for the remote with that id, both parts escaped as JavaScript's `encodeURIComponent` escapes them. |
@@ -87,22 +88,49 @@ root, and every `__commit_*__<hash>` key is written once and never
 rewritten. Commits written before v4 carry hashes made another way;
 they read, and a transfer refuses them.
 
+## Added lists
+
+A commit's added list names what it adds to the tree it was built on,
+one of its parents' (a transferred commit's is its first parent's): the
+tree nodes it writes, and the blobs and chunks of every entry it
+updates. That tree and the list together name everything the commit's
+tree holds, so a sweep marks live content from lists instead of walking
+trees. A list may name more than the commit added, never less.
+
+The bytes are a version byte, `1`, then three sections in turn (nodes,
+blobs, chunks), each a LEB128 count and that many items, sorted and
+without repeats. An item is a tag byte and its body: `0` and the 32
+bytes of a SHA-256 digest, standing for 64 lowercase hex digits (after
+`kvgit:blob:` in the blobs section); or `1`, a LEB128 length and that
+many bytes of UTF-8, the name as it stands. Bytes that don't read as a
+list, to the last byte, count as no list.
+
 ## Writing a commit
 
-A commit lands in one conditional batch: its blobs, nodes and records,
-and an `__inflight__` marker, expecting the GC lease record its writer
-read after waiting out any live sweep. Publishing moves the head, writes
+A commit lands in one conditional batch: its blobs, nodes, records and
+added list, and an `__inflight__` marker, expecting the GC lease record
+its writer read after waiting out any live lease. Publishing moves the head, writes
 the backup and removes the marker in one more batch. A sweep that starts
 between the two finds the marker and keeps the commit.
 
 ## Sweeping
 
-A sweep takes `__gc_lease__` before it reads anything, marks everything
-reachable from the branch heads (tags included), the in-flight markers
-and commits younger than its `min_age`, and deletes the rest of what
-orphan commits held. Every write a sweep must see expects the lease
-record, so none lands while a sweep runs. Lease and marker times are
-always wall-clock seconds.
+A sweep marks without the lease. It reads the in-flight markers, then
+the branch heads (tags included), then every commit's parents and added
+list, and marks what is held by the commits those reach and by commits
+younger than its `min_age`: from their lists, walking the tree only of
+a commit without one. What orphan commits held beyond that goes, with
+their records and lists.
+
+It removes in pieces, each under `__gc_lease__`, and gives the lease up
+between them. Every write a sweep must see expects the lease record, so
+none lands during a piece. Before each piece the sweep reads markers,
+heads and commits again: a commit written since is live, as is any
+orphan it reaches, and what they hold stays. Roots go first, then
+content, then records and lists, so a sweep that stops partway leaves
+lists for the next one to finish from. A sweep with nothing to remove
+never takes the lease. Lease and marker times are always wall-clock
+seconds.
 
 ## Versions
 
@@ -111,3 +139,7 @@ stamp, is refused, by every handle and every sweep, and nothing is
 written to it. A fresh store is stamped 4 when it is opened. Stores
 written by kvgit 0.3 read once their stamp is raised to 4, which kvgit
 0.4's first commit to a store does; nothing they hold is rewritten.
+
+Added lists change no version. A commit without one, as older kvgit
+writes them, is swept by walking its tree, and a list an older sweep
+leaves behind with its commit gone is removed by the next sweep.
