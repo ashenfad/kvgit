@@ -315,6 +315,16 @@ fn sweep(piece_keys: Option<i64>) -> Op {
     ops::call("gc", Value::Object(args)).unwrap()
 }
 
+fn deep_sweep() -> Op {
+    let args = vec![
+        ("min_age".to_string(), Value::Int(0)),
+        ("deep".to_string(), Value::Bool(true)),
+        ("wait".to_string(), Value::Bool(true)),
+        ("lease_ttl".to_string(), Value::Float(30.0)),
+    ];
+    ops::call("gc", Value::Object(args)).unwrap()
+}
+
 /// `main` at a live commit, with the commits of `orphans` made on it
 /// first and then left behind, older than the sweep's cutoff.
 fn with_orphans(orphans: &[&[(&str, &str)]]) -> (Store, Vec<String>) {
@@ -585,15 +595,7 @@ fn back_to_an_older_tree() -> (Store, String, String) {
 #[test]
 fn a_deep_sweep_keeps_what_an_unlisted_commit_holds_under_a_listed_node() {
     let (mut store, _, c) = back_to_an_older_tree();
-    let deep = Value::Object(vec![
-        ("min_age".to_string(), Value::Int(0)),
-        ("deep".to_string(), Value::Bool(true)),
-        ("wait".to_string(), Value::Bool(true)),
-        ("lease_ttl".to_string(), Value::Float(30.0)),
-    ]);
-    store
-        .run(ops::call("gc", deep).unwrap(), |_, _| {})
-        .unwrap();
+    store.run(deep_sweep(), |_, _| {}).unwrap();
     assert_eq!(store.read_all(&c)["y"], "b");
 }
 
@@ -631,4 +633,50 @@ fn a_live_commit_whose_parents_dont_read_stops_the_sweep() {
         Err(Error::Malformed(_))
     ));
     assert_eq!(store.keys(), before);
+}
+
+/// `a`, then `b` and `c` on top of it, on `main`, `b`'s root lost.
+fn a_commit_without_its_root() -> (Store, [String; 3]) {
+    let mut store = Store::new();
+    let a = store.commit(&[("a", "one")]);
+    let b = store.commit(&[("b", "two")]);
+    let c = store.commit(&[("c", "three")]);
+    store.data.remove(&commit_root(&b));
+    store.clock += 10.0;
+    (store, [a, b, c])
+}
+
+fn all_three() -> BTreeMap<String, String> {
+    [("a", "one"), ("b", "two"), ("c", "three")]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect()
+}
+
+#[test]
+fn a_live_commit_without_its_root_keeps_its_records() {
+    let (mut store, [_, b, c]) = a_commit_without_its_root();
+    assert_eq!(store.run(sweep(None), |_, _| {}), Ok(Value::Int(0)));
+    assert!(store.data.contains_key(&parent_commit(&b)));
+    assert!(store.data.contains_key(&added_key(&b)));
+    store.run(deep_sweep(), |_, _| {}).unwrap();
+    assert_eq!(store.read_all(&c), all_three());
+}
+
+#[test]
+fn a_commit_without_its_root_reached_before_a_piece_keeps_its_records() {
+    let (mut store, [a, b, c]) = a_commit_without_its_root();
+    store.set_head("main", &a);
+    let mut moved = false;
+    let result = store.run(sweep(None), |store, r| {
+        if reading_parents(r) && !moved {
+            store.set_head("back", &c);
+            moved = true;
+        }
+    });
+    assert_eq!(result, Ok(Value::Int(0)));
+    assert!(store.data.contains_key(&parent_commit(&b)));
+    assert!(store.data.contains_key(&added_key(&b)));
+    store.run(deep_sweep(), |_, _| {}).unwrap();
+    assert_eq!(store.read_all(&c), all_three());
 }
