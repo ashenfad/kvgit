@@ -387,6 +387,7 @@ class Repo:
         deep: bool = False,
         wait: bool = True,
         lease_ttl: float = GC_LEASE_TTL,
+        piece_keys: int | None = None,
     ) -> int:
         """Reclaim what no branch, tag or in-flight commit reaches; return
         how many commits were removed.
@@ -396,7 +397,9 @@ class Repo:
         ``deep=True`` also scans for content no commit references (crash
         leftovers). If another sweep is running, ``wait=False`` raises
         :class:`GcBusy` instead of waiting. Writers wait out one piece of
-        a sweep's removal at most.
+        a sweep's removal at most; ``piece_keys`` fixes how many keys a
+        piece removes, which by default follows how fast the store
+        removes.
         """
         return _kv.gc(
             self._store,
@@ -404,6 +407,7 @@ class Repo:
             deep=deep,
             wait=wait,
             lease_ttl=lease_ttl,
+            piece_keys=piece_keys,
             now=self._now,
         )
 
