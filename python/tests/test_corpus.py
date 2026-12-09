@@ -24,6 +24,4 @@ def test_scenario(path):
         save_final(path, final)
         return
     assert "final" in scenario, f"{path.name} has no final store; record it"
-    # Added lists are new beside the corpus, which predates them.
-    final = {k: v for k, v in final.items() if not k.startswith("__added__")}
     assert final == scenario["final"]

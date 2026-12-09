@@ -511,15 +511,20 @@ fn a_sweep_reads_by_key_what_a_range_read_left_out() {
 
 #[test]
 fn a_sweep_whose_lapsed_lease_a_writer_released_removes_nothing() {
-    // The sweep stalls past its lease before removing; a writer waiting
-    // on it finds the lease lapsed, releases it and writes. The sweep's
-    // removal expects the record it held, so nothing goes.
+    // The sweep stalls past its lease before removing, at its second
+    // scan of commits: the first marks, without the lease; the second
+    // checks, holding it. A writer waiting on it finds the lease lapsed,
+    // releases it and writes. The sweep's removal expects the record it
+    // held, so nothing goes.
     let mut store = with_an_orphan();
     let mut stalled = false;
+    let mut scans = 0;
     let result = store.run(sweep(10.0), |store, r| {
         let removing = matches!(r, Request::Cas(cas) if !cas.removes.is_empty());
-        let scanning_commits = matches!(r, Request::Scan(prefix) if prefix == "__commit_root__");
-        if scanning_commits && !stalled {
+        if matches!(r, Request::Scan(prefix) if prefix == "__commit_root__") {
+            scans += 1;
+        }
+        if scans == 2 && !stalled {
             stalled = true;
             store.clock += 60.0;
             let machine = Machine::new(|io| async move { wait_for_gc(&io, None).await });

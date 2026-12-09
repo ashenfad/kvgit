@@ -25,6 +25,21 @@
     { "op": "gc", "repo": "bob", "expect": "$swept" }
   ],
   "final": {
+    "__added__28478a9f8a1fe74011ac794265f9d018fb41fae1": {
+      "b64": "AQEA4w3lG7x1me1dp4kQKrqUaHzMJhn1Fyrra6wAEMz+otcBAIG2N9j80sbaY1nmljEToRcN55XktyW4TR4LTP2exYzpAA=="
+    },
+    "__added__60e6b4876fa0daa726f33e1cf7652fc48836123c": {
+      "b64": "AQEAeJCDeZf78bFDf0L8wh9ZlCHVXA297uzeyn8IJCLMr7gBABmzFnJWbNpqlKu5CG/h2B646YcFITf5bvC/esFXBWvqAA=="
+    },
+    "__added__876ecafc4e2a2940c737a1345492edb4928130c5": {
+      "b64": "AQEAvwIhxh4FwuHW2oQqu9RCCzZ//mJnihIngOw5cy0ePGUBAIG2N9j80sbaY1nmljEToRcN55XktyW4TR4LTP2exYzpAA=="
+    },
+    "__added__b56a125aaa2909a1568eb510746b2ec6453cdbfa": {
+      "b64": "AQEApK58VlAj+CEBcj1jWiaY+3BduOIO3bBkU6+HXzoTYR0BACvYBsl/DgCvGh/DMo+nY6kmlyPI24+sT5OvcdsYbW6QAA=="
+    },
+    "__added__dad80e4d0a26eecdf0cc2406e65c43de221f2969": {
+      "b64": "AQEAJug/4DoOQMnwI9DWLYW8yLRkn6ZrEd845TTlMv1ebiEBACvYBsl/DgCvGh/DMo+nY6kmlyPI24+sT5OvcdsYbW6QAA=="
+    },
     "__branch_head__main": "\"b56a125aaa2909a1568eb510746b2ec6453cdbfa\"",
     "__branch_head_prev__main": "\"28478a9f8a1fe74011ac794265f9d018fb41fae1\"",
     "__commit_root__28478a9f8a1fe74011ac794265f9d018fb41fae1": "\"e30de51bbc7599ed5da789102aba94687ccc2619f5172aeb6bac0010ccfea2d7\"",

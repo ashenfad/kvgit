@@ -242,9 +242,11 @@ export interface GcOptions {
  * records, blobs and HAMT nodes. `deep` adds a scan of the node and
  * blob namespaces for content no commit references at all.
  *
- * Runs under the store's GC lease: no commit batch can land while it is
- * held, and every commit written but not yet published carries an
- * in-flight marker the sweep marks from, so this is safe beside
+ * Works out what is live without the store's GC lease, then removes in
+ * pieces under it, giving it up between pieces: no commit batch can land
+ * while it is held, so writers wait out a piece at most, and a sweep with
+ * nothing to remove never takes it. Before each piece the sweep reads
+ * in-flight markers, heads and commits again, so this is safe beside
  * concurrent writers at any `minAge`, 0 included.
  *
  * @throws GcBusy with `wait: false`, if another sweep holds the lease.

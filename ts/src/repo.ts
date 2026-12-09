@@ -290,8 +290,8 @@ export class Repo<V = Uint8Array> {
    * (default an hour) are kept: how long abandoned work lingers, and any
    * value is safe beside writers. `deep` also scans for content no
    * commit references (crash leftovers). A sweep already running is
-   * waited out, or with `wait: false` throws `GcBusy`; writers wait
-   * while a sweep runs.
+   * waited out, or with `wait: false` throws `GcBusy`; writers wait out
+   * one piece of a sweep's removal at most.
    */
   async gc(opts: Omit<GcOptions, 'now'> = {}): Promise<number> {
     return gcStore(this.store, { ...opts, now: this.now })

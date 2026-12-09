@@ -395,8 +395,8 @@ class Repo:
         abandoned work lingers; any value is safe beside writers.
         ``deep=True`` also scans for content no commit references (crash
         leftovers). If another sweep is running, ``wait=False`` raises
-        :class:`GcBusy` instead of waiting. Writers wait while a sweep
-        runs.
+        :class:`GcBusy` instead of waiting. Writers wait out one piece of
+        a sweep's removal at most.
         """
         return _kv.gc(
             self._store,

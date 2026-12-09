@@ -22,6 +22,9 @@
     { "op": "log", "repo": "bob", "branch": "main", "expect": ["$c1", "$root"] }
   ],
   "final": {
+    "__added__70009cd814819ad11c9db61e1099d21341998c06": {
+      "b64": "AQEAklbfyGcZl+E0iwHdk4bqIIio9lViehlVGBtaw03s1ncCACzyTbpfsKMOJug7KsW54p4bFh5cH6dCXnMEM2KTi5gkAGUJQj/Z2lwiXS+GGf+uOUtA+fdob+5Vo4xUsUJKxl9GAA=="
+    },
     "__branch_head__main": "\"70009cd814819ad11c9db61e1099d21341998c06\"",
     "__branch_head_prev__main": "\"821bf06b4dcb406ea508a4a992eadc22f29850cd\"",
     "__commit_root__70009cd814819ad11c9db61e1099d21341998c06": "\"9256dfc8671997e1348b01dd9386ea2088a8f655627a1955181b5ac34decd677\"",

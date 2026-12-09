@@ -3,6 +3,7 @@
 import threading
 
 import pytest
+from support import orphan
 
 from kvgit import Repo
 from kvgit._store import (
@@ -113,6 +114,7 @@ def test_another_processs_sweep_empties_the_cache_before_the_next_commit():
     theirs = Repo(backend)
     assert len(ours.cache) > 0
 
+    orphan(theirs.worktree("main"))
     theirs.gc(min_age=0)
     wt["k1"] = "after the sweep"
     wt.commit()
@@ -127,6 +129,7 @@ def test_a_sweep_before_this_repositorys_first_lease_read_empties_it_too():
     since it filled, so that empties it too."""
     backend = Memory()
     _, writer, _ = _filled(backend)
+    orphan(writer.worktree("main"))
     writer.gc(min_age=0)  # the store has been swept once
 
     ours = Repo(backend)
@@ -134,7 +137,9 @@ def test_a_sweep_before_this_repositorys_first_lease_read_empties_it_too():
     reader.keys()
     assert len(ours.cache) > 0
 
-    Repo(backend).gc(min_age=0)
+    sweeper = Repo(backend)
+    orphan(sweeper.worktree("main"))
+    sweeper.gc(min_age=0)
     reader["k1"] = "after the sweep"
     reader.commit()
 
@@ -146,6 +151,7 @@ def test_this_processs_own_sweep_empties_it_too():
     _, repo, wt = _filled()
     wt["k1"] = "x"
     wt.commit()
+    orphan(wt)
     repo.gc(min_age=0)
     assert repo.cache.clears >= 1
 

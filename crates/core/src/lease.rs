@@ -1,4 +1,4 @@
-//! The GC lease every sweep runs under, and writing around it.
+//! The GC lease every sweep removes under, and writing around it.
 //!
 //! The lease is `{"owner": <id>, "expires": <unix time>}` under
 //! `__gc_lease__`. A record whose expiry has passed, or that doesn't
@@ -6,8 +6,9 @@
 //! store only until it expires. A sweep takes the lease by writing a
 //! record of its own, and every write a sweep must not interleave with
 //! expects the record its writer read after waiting any live lease out.
-//! So no such write lands while a sweep runs, and one that lands before
-//! carries what protects it: a commit's batch, its in-flight marker.
+//! So no such write lands while a sweep removes, and one that lands
+//! between its pieces carries what protects it: a commit's batch, its
+//! in-flight marker, which the sweep reads again before the next piece.
 //!
 //! A sweep renews its record while it runs, so a live sweep's lease
 //! never lapses and the TTL only bounds what a dead one costs. A writer

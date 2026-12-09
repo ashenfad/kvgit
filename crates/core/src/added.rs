@@ -5,7 +5,8 @@
 //! rather than walking trees.
 //!
 //! The encoding is a version byte, then three sections (nodes, blobs,
-//! chunks), each a LEB128 count and that many items. An item is a tag
+//! chunks), each a LEB128 count and that many items, sorted and without
+//! repeats, so a commit's list is the same bytes whoever wrote it. An item is a tag
 //! byte and its body: 0 and the 32 bytes of a SHA-256 digest, read back
 //! as 64 lowercase hex digits (after `kvgit:blob:`, for a blob); or 1, a
 //! LEB128 length and that many bytes of UTF-8, the name as it stands.
@@ -55,6 +56,9 @@ impl Added {
 }
 
 fn section(out: &mut Vec<u8>, items: &[String], prefix: &str) {
+    let mut items: Vec<&String> = items.iter().collect();
+    items.sort();
+    items.dedup();
     leb128(out, items.len() as u64);
     for item in items {
         match item.strip_prefix(prefix).and_then(digest) {
@@ -178,12 +182,26 @@ mod tests {
 
     #[test]
     fn round_trips() {
-        let added = sample();
+        let mut added = sample();
+        for items in [&mut added.nodes, &mut added.blobs, &mut added.chunks] {
+            items.sort();
+        }
         assert_eq!(Added::decode(&added.encode()), Some(added));
         assert_eq!(
             Added::decode(&Added::default().encode()),
             Some(Added::default())
         );
+    }
+
+    #[test]
+    fn the_order_written_in_doesnt_matter() {
+        let added = sample();
+        let mut other = added.clone();
+        for items in [&mut other.nodes, &mut other.blobs, &mut other.chunks] {
+            items.reverse();
+            items.push(items[0].clone());
+        }
+        assert_eq!(other.encode(), added.encode());
     }
 
     #[test]

@@ -4,10 +4,13 @@ A sweep deletes whatever its mark phase did not see, so it is only
 correct if no commit it should have seen can appear while it runs. Two
 mechanisms make that hold:
 
-* Every sweep takes ``__gc_lease__`` by CAS, and every commit batch is a
+* Every sweep that has something to remove takes ``__gc_lease__`` by
+  CAS for each piece of its removal, and every commit batch is a
   ``cas_many`` expecting the lease record its writer read after waiting
   any live lease out. No batch lands while a sweep holds the lease; a
-  writer that tries waits, and lands after.
+  writer that tries waits, and lands after. Before each piece the sweep
+  reads markers, heads and commits again, so what landed while it
+  marked, or between pieces, is seen.
 * Every batch carries an in-flight marker for its commit, removed by
   the write that publishes it. A sweep reads the markers before the
   branch heads, so a commit written before the sweep began and not yet
@@ -30,6 +33,8 @@ from support import (
     entries,
     fork,
     hold_lease,
+    litter,
+    orphan,
     release_lease,
     root_of,
     worktree,
@@ -244,9 +249,11 @@ class TestLeaseArithmetic:
         lease before the sweep must not find the same bytes after."""
         store = Memory()
         before = store.get(GC_LEASE_KEY)
+        litter(store)
         deep_clean(store, min_age=0)
         after = store.get(GC_LEASE_KEY)
         assert after is not None and after != before
+        litter(store)
         deep_clean(store, min_age=0)
         assert store.get(GC_LEASE_KEY) not in (before, after)
 
@@ -272,6 +279,7 @@ class TestLeaseArithmetic:
         """Garbage under the key must not wedge maintenance forever."""
         store = Memory()
         store.set(GC_LEASE_KEY, b"not json at all")
+        litter(store)
         assert deep_clean(store, min_age=0) == 0
         assert not lease_is_live(store)
 
@@ -284,12 +292,19 @@ class TestLeaseArithmetic:
 
     def test_the_lease_is_released_when_the_sweep_raises(self):
         class FailingScan(Memory):
+            # The second scan of markers is the check before the first
+            # piece, made holding the lease.
+            scans = 0
+
             def keys(self, prefix=""):
                 if prefix == "__inflight__":
-                    raise RuntimeError("sweep exploded")
+                    self.scans += 1
+                    if self.scans == 2:
+                        raise RuntimeError("sweep exploded")
                 return super().keys(prefix)
 
         store = FailingScan()
+        litter(store)
         with pytest.raises(RuntimeError, match="sweep exploded"):
             deep_clean(store, min_age=0)
         assert store.get(GC_LEASE_KEY) is not None
@@ -297,6 +312,7 @@ class TestLeaseArithmetic:
 
     def test_an_overrun_lease_is_reported_not_extended(self, caplog):
         store = Memory()
+        litter(store)
         with caplog.at_level("WARNING", logger="kvgit.orphans"):
             gc(store, 0, deep=True, wait=False, lease_ttl=0.0)
         assert any("past its" in r.message for r in caplog.records), (
@@ -309,14 +325,25 @@ class TestLeaseArithmetic:
         s = worktree(store)
         s["k"] = 1
         s.commit()
+        orphan(s)
         s.repo.gc(min_age=0)
         assert store.get(GC_LEASE_KEY) is not None
         assert not lease_is_live(store)
+
+    def test_a_sweep_with_nothing_to_remove_leaves_the_lease_alone(self):
+        store = Memory()
+        s = worktree(store)
+        s["k"] = 1
+        s.commit()
+        ours = hold_lease(store, 60.0)
+        assert s.repo.gc(min_age=0) == 0
+        assert store.get(GC_LEASE_KEY) == ours
 
     def test_the_routine_sweep_waits_for_a_busy_lease(self):
         """Meeting another sweep, the routine sweep waits it out rather
         than failing."""
         store = Memory()
+        orphan(worktree(store))
         ours = hold_lease(store, 60.0)
         done = threading.Event()
         sweeper = threading.Thread(
@@ -663,7 +690,10 @@ class TestPublishingUnderASweep:
     ):
         """A sweep reads a lapsed marker as stale and the old HEAD as the
         branch's root; a publish landing after those reads and before the
-        sweep deletes would install a head over a commit about to go."""
+        sweep deletes would install a head over a commit about to go. The
+        sweep marks without the lease, so the publish may land; the check
+        before its first piece then finds the head and keeps the commit.
+        Either way the head names a whole commit."""
         store = PausingScanStore()
         v = worktree(store, codec="bytes")
         v["base"] = b"1"
@@ -685,8 +715,10 @@ class TestPublishingUnderASweep:
             release.set()
             writer.join(timeout=10)
 
-        assert loads(store.get(BRANCH_HEAD % "main")) == base
-        assert _resolve_head(store, "main") == base
+        head = loads(store.get(BRANCH_HEAD % "main"))
+        assert _resolve_head(store, "main") == head
+        if head != base:
+            assert worktree(store, codec="bytes")["late"] == b"a very slow writer"
 
 
 class TestTagTimes:

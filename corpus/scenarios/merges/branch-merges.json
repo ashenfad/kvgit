@@ -57,6 +57,34 @@
     { "op": "merge", "wt": "main", "branch": "side", "expect": { "error": "invalid" } }
   ],
   "final": {
+    "__added__2dff6e88faa64cfb3dfc510f15015946fbf13952": {
+      "b64": "AQEAKkNr1NsNaaheuIU5tHpIzlBsn7q34QccBVuWNhx3TP8BAAWpvyI/7fgKnQ2l9z9cGRpmW/SgpKPmCPL559X/I5WcAA=="
+    },
+    "__added__3b88330af9e1dc637654d771050ce0658ecf18b3": "\u0001\u0000\u0000\u0000",
+    "__added__3c533f2a64310d74e4c9c63ebcd1f8e1adf88459": {
+      "b64": "AQEAsOau10YPz6fKN+Y1qs6YuXsKquS1qJoJ7Uu3Xu3+dxkBAEy19Sre7dG9u/ye3FaJtwheFH0dkzLuFGVqp8pGHjOEAA=="
+    },
+    "__added__43ded64f74677dc8b21c774055021776237e6143": {
+      "b64": "AQEAsOau10YPz6fKN+Y1qs6YuXsKquS1qJoJ7Uu3Xu3+dxkBAEy19Sre7dG9u/ye3FaJtwheFH0dkzLuFGVqp8pGHjOEAA=="
+    },
+    "__added__67b01f7d03b3dcab1605764a24dd063d73eaf0e9": {
+      "b64": "AQEAiFytjeFafQevQLfmEdArqSOqYbatmTpntlxrBv8K/rkBAA1uQHnjZwPr03wAci9YkdKLDigR3BFLEpIVEjrczjYFAA=="
+    },
+    "__added__96bcce02d17361c7e11ce0fe5a88bd46a1030ca1": {
+      "b64": "AQEAk4lyw3mU/0jRcpzG2bJ3fskM0AL16ZWTk3xXHajszHgDAAQ6cYd0xXK9iiWtvrG/zVwCVq4Rzs+fnD+SXQ5Svq+JAAgzI/I/Nc7yPG29siQdBmIoRotbLmQhWLOflEWBvOIuAOp79LtyMEHn1j/mx03EbASMYX60mkVKHNbtvzTQWkGOAA=="
+    },
+    "__added__9aa523606be6659c4a88f94d33d731b5e963e2a1": {
+      "b64": "AQEAZ0+drqHVuo8FAI9cI+zzbyY/ZJIUn6VM93nP/5qeJt4CAAQ6cYd0xXK9iiWtvrG/zVwCVq4Rzs+fnD+SXQ5Svq+JAOp79LtyMEHn1j/mx03EbASMYX60mkVKHNbtvzTQWkGOAA=="
+    },
+    "__added__ee3e9281e1febef14126d22103df8b33129fa225": {
+      "b64": "AQEAAhZF1iTaDcFkZOuauUjJTJMCrKsAyyzscltV1Si4xHwBAM62CRi5EfPK8Lmxqb6mD2IpSkpDB3B8pPF8r2Yg9DACAA=="
+    },
+    "__added__ef71d6a032f8d08747d5d9308f24b4130427dd50": {
+      "b64": "AQEAg6pe6ctUiEUTR8rKKgCmi3N4g0sU50zoqqkgZRCVmiYBABWRzWl0ZpUQS6QUcNRzNm9Cm48h7rkty4vf4js78T4qAA=="
+    },
+    "__added__ffd617a22b7b6486da95075c42939697f80f35d0": {
+      "b64": "AQEAm2Lv97ZkeyEXkyV9KXI/DVFnc8fr7ON8/trDhoAloZgBAMrmYhcv1FC7DNcQp2kHnAW/xdjjXvpldu3H0Dd6/dSiAA=="
+    },
     "__branch_head__ff": "\"43ded64f74677dc8b21c774055021776237e6143\"",
     "__branch_head__main": "\"3c533f2a64310d74e4c9c63ebcd1f8e1adf88459\"",
     "__branch_head__refs/tags/release": "\"43ded64f74677dc8b21c774055021776237e6143\"",

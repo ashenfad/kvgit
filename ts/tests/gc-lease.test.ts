@@ -57,6 +57,20 @@ function commitOne(
   return wt.commit(opts)
 }
 
+/** minAge -1 puts the cutoff just past `Date.now()`, so every commit
+ *  written before the call counts as old enough to sweep, however few
+ *  milliseconds ago. */
+const SWEEP_ALL = { minAge: -1 } as const
+
+/** A commit left behind by moving `wt` back past it: something for a
+ *  sweep at `SWEEP_ALL` to remove. A sweep takes the lease only when it
+ *  has something to remove. */
+async function orphan(wt: Worktree): Promise<void> {
+  const keep = wt.head
+  await commitOne(wt, 'orphaned', 'left behind')
+  await wt.reset(keep)
+}
+
 async function markers(store: Memory): Promise<string[]> {
   const out: string[] = []
   for await (const k of store.keys(IN_FLIGHT_PREFIX)) out.push(k)
@@ -315,7 +329,8 @@ describe('the lease itself', () => {
     const store = new Memory()
     const wt = await open(store)
     await commitOne(wt, 'k', 'v')
-    await gcStore(store, { minAge: 0 })
+    await orphan(wt)
+    await gcStore(store, SWEEP_ALL)
     const raw = await store.get(GC_LEASE_KEY)
     expect(raw).not.toBeNull()
     expect(leaseExpiry(raw)).toBe(0)
@@ -324,15 +339,26 @@ describe('the lease itself', () => {
 
     // A second sweep writes a different owner, so a writer holding the
     // first record can't land under it.
-    await gcStore(store, { minAge: 0 })
+    await orphan(wt)
+    await gcStore(store, SWEEP_ALL)
     expect(
       (safeLoads((await store.get(GC_LEASE_KEY)) as Uint8Array) as { owner: string }).owner,
     ).not.toBe(record.owner)
   })
 
+  it('leaves the lease alone when a sweep has nothing to remove', async () => {
+    const store = new Memory()
+    const wt = await open(store)
+    await commitOne(wt, 'k', 'v')
+    const held = liveLease(Date.now() / 1000 + 60)
+    await store.set(GC_LEASE_KEY, held)
+    expect(await gcStore(store, SWEEP_ALL)).toBe(0)
+    expect(await store.get(GC_LEASE_KEY)).toEqual(held)
+  })
+
   it('refuses a second sweep with wait: false, and waits by default', async () => {
     const store = new Memory()
-    await open(store)
+    await orphan(await open(store))
     // A lease that outlives the refusals, however slow the runner.
     const held = liveLease(Date.now() / 1000 + 60)
     await store.set(GC_LEASE_KEY, held)
@@ -343,7 +369,7 @@ describe('the lease itself', () => {
     // wait is.
     const expires = Date.now() / 1000 + 0.15
     expect(await store.cas(GC_LEASE_KEY, liveLease(expires), held)).toBe(true)
-    expect(await repo.gc()).toBe(0)
+    expect(await repo.gc(SWEEP_ALL)).toBe(1)
     expect(Date.now() / 1000).toBeGreaterThanOrEqual(expires)
   })
 
@@ -357,36 +383,40 @@ describe('the lease itself', () => {
   })
 
   it('is released when the sweep throws', async () => {
+    // The second scan of commits is the check before the first piece,
+    // made holding the lease.
     class FailingMemory extends Memory {
-      armed = false
+      scans = -1
       override async *keys(prefix?: string): AsyncIterable<string> {
-        if (this.armed && prefix === COMMIT_ROOT('')) {
-          this.armed = false
+        if (this.scans >= 0 && prefix === COMMIT_ROOT('') && ++this.scans === 2) {
           throw new Error('backend down')
         }
         yield* super.keys(prefix)
       }
     }
     const store = new FailingMemory()
-    await open(store)
-    store.armed = true
-    await expect(gcStore(store, { minAge: 0 })).rejects.toThrow('backend down')
+    await orphan(await open(store))
+    store.scans = 0
+    await expect(gcStore(store, SWEEP_ALL)).rejects.toThrow('backend down')
+    expect(await store.get(GC_LEASE_KEY)).not.toBeNull()
     expect(leaseExpiry(await store.get(GC_LEASE_KEY))).toBe(0)
   })
 
   it('lasts GC_LEASE_TTL by default', async () => {
+    // The sweep scans again holding the lease, before its first piece.
     class PeekingMemory extends Memory {
       during: Uint8Array | null = null
       override async *keys(prefix?: string): AsyncIterable<string> {
-        if (this.during === null) this.during = await this.get(GC_LEASE_KEY)
+        const raw = await this.get(GC_LEASE_KEY)
+        if (this.during === null && leaseExpiry(raw) > 0) this.during = raw
         yield* super.keys(prefix)
       }
     }
     const store = new PeekingMemory()
-    await open(store)
+    await orphan(await open(store))
     store.during = null
     const at = Date.now() / 1000
-    await gcStore(store, { minAge: 0 })
+    await gcStore(store, SWEEP_ALL)
     expect(leaseExpiry(store.during)).toBeGreaterThan(at + GC_LEASE_TTL - 5)
   })
 

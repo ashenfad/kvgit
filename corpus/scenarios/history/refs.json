@@ -33,6 +33,12 @@
     { "op": "branches", "repo": "r", "expect": { "main": "$c2" } }
   ],
   "final": {
+    "__added__72f1ee195be4ece15c1d540481bef0f628ba3534": {
+      "b64": "AQEAv0F3BSmr6YcdtjmuYT4BTzFSCeAiaUiXdXidxMY8VzUBAEyUSF4MIa5sQc4d/ntr+s7qWraOQKJHb1AgjlJvUGCAAA=="
+    },
+    "__added__a3701117d79fad0bbaa2233a896c099e705ea1cc": {
+      "b64": "AQEA3YQkDrE8ap/4Y7+sgeHiBa6nwbfOnV3l9nCERSXSVwwBAPsE3LaXDkw9GHPeUf1aUNe7RrM4MRNgJmXDUOxAtfmQAA=="
+    },
     "__branch_head__main": "\"a3701117d79fad0bbaa2233a896c099e705ea1cc\"",
     "__branch_head__refs/tags/étiquette": "\"72f1ee195be4ece15c1d540481bef0f628ba3534\"",
     "__branch_head_prev__main": "\"72f1ee195be4ece15c1d540481bef0f628ba3534\"",

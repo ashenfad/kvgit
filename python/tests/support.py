@@ -3,7 +3,14 @@
 import time
 
 from kvgit import Repo, Worktree, _core
-from kvgit._store import BRANCH_HEAD, COMMIT_ROOT, EMPTY_HASH, GC_LEASE_KEY, gc
+from kvgit._store import (
+    BLOB_PREFIX,
+    BRANCH_HEAD,
+    COMMIT_ROOT,
+    EMPTY_HASH,
+    GC_LEASE_KEY,
+    gc,
+)
 from kvgit.encoding import dumps, safe_loads
 from kvgit.kv.base import KVStore
 from kvgit.kv.memory import Memory
@@ -120,3 +127,21 @@ def clean_orphans(store: KVStore, min_age: float = 3600) -> int:
 def deep_clean(store: KVStore, min_age: float = 3600) -> int:
     """A sweep with the namespace scan, raising on a busy lease."""
     return gc(store, min_age, deep=True, wait=False)
+
+
+def litter(store: KVStore) -> str:
+    """A blob no commit refers to, for a deep sweep to remove: a sweep
+    takes the lease only when it has something to remove."""
+    key = BLOB_PREFIX + "0" * 64
+    store.set(key, b"litter")
+    return key
+
+
+def orphan(wt: Worktree) -> str:
+    """A commit on a branch made from ``wt``'s head and then deleted:
+    something for a sweep at ``min_age=0`` to remove."""
+    side = fork(wt, "orphaned-side")
+    side["orphaned"] = "left behind"
+    side.commit()
+    wt.repo.branches.delete("orphaned-side")
+    return side.head
