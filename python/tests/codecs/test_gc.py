@@ -153,8 +153,10 @@ class TestOrphanCommitChunks:
         )
 
         # Once the commit ages out, the deep sweep is free to take them.
+        # The time is rewritten behind this repository's content cache,
+        # so a fresh repository sweeps.
         store.set(COMMIT_TIME % dev_commit, dumps(time.time() - 7200))
-        s.repo.gc(min_age=3600, deep=True)
+        fresh_reader(store).repo.gc(min_age=3600, deep=True)
         assert chunk_keys(store) == []
 
     def test_old_orphan_commit_chunks_are_swept(self):
@@ -167,10 +169,11 @@ class TestOrphanCommitChunks:
         dev_commit = dev.head
         s.repo.branches.delete("dev")
 
-        # Backdate the commit so it's outside the cutoff.
+        # Backdate the commit so it's outside the cutoff, behind this
+        # repository's content cache: a fresh repository sweeps.
         store.set(COMMIT_TIME % dev_commit, dumps(time.time() - 7200))
 
-        s.repo.gc(min_age=3600)
+        fresh_reader(store).repo.gc(min_age=3600)
         assert store.get(COMMIT_TIME % dev_commit) is None, "commit not collected"
         assert chunk_keys(store) == []
 

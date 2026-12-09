@@ -25,6 +25,9 @@
     { "op": "push", "remote": "origin", "branch": "topic", "expect": { "status": "created", "local_head": "$l1", "remote_head": null } }
   ],
   "final": {
+    "__added__7cf6b07e5f1b1bfe382e794f9fb65c9feb4f2221": {
+      "b64": "AQEAuBudzpk3AGXdXoEASuesjF0DtAM/12uEpeCrxO0qPvQBAGuGsnP/NPzhnWuATv9aP1dHraTqoi8dScAeUt23h1tLAA=="
+    },
     "__branch_head__topic": "\"bbbc3d6adf6f695d8a5b607ba41b861a1b7dc893\"",
     "__branch_head_prev__topic": "\"7cf6b07e5f1b1bfe382e794f9fb65c9feb4f2221\"",
     "__commit_root__7cf6b07e5f1b1bfe382e794f9fb65c9feb4f2221": "\"b81b9dce99370065dd5e81004ae7ac8c5d03b4033fd76b84a5e0abc4ed2a3ef4\"",

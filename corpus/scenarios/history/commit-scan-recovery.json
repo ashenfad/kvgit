@@ -27,6 +27,15 @@
     { "op": "get", "from": "back", "key": "k", "expect": "3" }
   ],
   "final": {
+    "__added__288851f3009a1b366e2f9b318ed13965dbef3a29": {
+      "b64": "AQEA4aBuj4lQEEMY3Eh3W4ravwcMwwjSrOVWLAnUcjs1pw0BANRzXjomXhbu4D9ZcYubXQMBnAfYtsUfkNo6Zm7sE6s1AA=="
+    },
+    "__added__a21292fbb1a6aed3c9cd9f3efccf4071e14e5ec6": {
+      "b64": "AQEAcLA9zBYNRpOnf0tQoW72GhgrWJaMoi08NVdjiX32oW8BAE4HQIVivtuLYM4Fwd7P460WtyIwln3gH2QLfkcptJ/OAA=="
+    },
+    "__added__da2e41e766ad45d65a48eaa460ad623dd8b481fc": {
+      "b64": "AQEAuBudzpk3AGXdXoEASuesjF0DtAM/12uEpeCrxO0qPvQBAGuGsnP/NPzhnWuATv9aP1dHraTqoi8dScAeUt23h1tLAA=="
+    },
     "__branch_head__main": "\"a21292fbb1a6aed3c9cd9f3efccf4071e14e5ec6\"",
     "__branch_head_prev__main": "garbage",
     "__commit_root__288851f3009a1b366e2f9b318ed13965dbef3a29": "\"e1a06e8f8950104318dc48775b8adabf070cc308d2ace5562c09d4723b35a70d\"",

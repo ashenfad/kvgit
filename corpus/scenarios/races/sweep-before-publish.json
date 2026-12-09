@@ -20,6 +20,12 @@
     { "op": "gc", "repo": "sweeper", "min_age": 0, "expect": 0 }
   ],
   "final": {
+    "__added__c7bf4b1d68dc3fe8a83698bd6b8c2ed8f009b6b9": {
+      "b64": "AQEATe1mDrYFlen79YmZcZgFmgdme7yHXkjNyOizBkyIvL8CABY2eqy2ekoBfI2oq5VoLMs5CGN4D3EU3aCg4MVWRMfEAJOi2GPnJ6jlUT3Sy3LTm/3eo4RITGcVDU+9TsilEhfIAA=="
+    },
+    "__added__fc96f06b5ed06238e9f6e0289b516e5212c1c76e": {
+      "b64": "AQEApyAV9lAk8aXwmOA/8Xmt8OZc6jO25GxTUYX28Qis/7IBAKeTe2S4yqWPA3IbtrrPXHjLI1/r4OcLG4TNmVQUYaCOAA=="
+    },
     "__branch_head__main": "\"c7bf4b1d68dc3fe8a83698bd6b8c2ed8f009b6b9\"",
     "__branch_head_prev__main": "\"fc96f06b5ed06238e9f6e0289b516e5212c1c76e\"",
     "__commit_root__821bf06b4dcb406ea508a4a992eadc22f29850cd": "\"a01262f23a252767acf71bcd9d1ca8deca5fda1519228657ef7d44990698fd30\"",
@@ -28,7 +34,6 @@
     "__commit_time__821bf06b4dcb406ea508a4a992eadc22f29850cd": "1700003000.5",
     "__commit_time__c7bf4b1d68dc3fe8a83698bd6b8c2ed8f009b6b9": "1700003001.5",
     "__commit_time__fc96f06b5ed06238e9f6e0289b516e5212c1c76e": "1700003000.5",
-    "__gc_lease__": "{\"owner\":\"lease-2\",\"expires\":0}",
     "__kvgit_version__": "4",
     "__parent_commit__821bf06b4dcb406ea508a4a992eadc22f29850cd": "[]",
     "__parent_commit__c7bf4b1d68dc3fe8a83698bd6b8c2ed8f009b6b9": "[\"fc96f06b5ed06238e9f6e0289b516e5212c1c76e\"]",

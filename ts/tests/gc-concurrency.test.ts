@@ -420,13 +420,9 @@ describe('gc — damaged orphans', () => {
     expect(await store.get(COMMIT_ROOT(orphan))).toBeNull()
     expect(await wt.get('seed')).toEqual(bytes('s'))
 
-    // The orphan's blob is only ever found through the keyset that
-    // points at it, and that keyset is gone, so it survives until a
-    // deep sweep scans the blob namespace.
-    const garbage = await blobKey(bytes('g'))
-    expect(await store.get(garbage)).not.toBeNull()
-    await wt.repo.gc({ ...SWEEP_ALL, deep: true, wait: false })
-    expect(await store.get(garbage)).toBeNull()
+    // The orphan's added list names its blob, so the blob goes with it
+    // though the keyset that pointed at it is gone.
+    expect(await store.get(await blobKey(bytes('g')))).toBeNull()
     expect(await wt.get('seed')).toEqual(bytes('s'))
   })
 

@@ -26,6 +26,12 @@
     { "op": "diff", "repo": "r", "a": "$c1", "b": "$c2", "expect": {"added": [], "removed": ["emoji/😀"], "modified": [], "sizes": {"emoji/😀": [7, null]}} }
   ],
   "final": {
+    "__added__0847dca2ee951b935b4c81e61e0eab26683d3925": {
+      "b64": "AQcAEnL2CpToS8QEq2+XTw9fK17rkyBH7JoUhA7oJ6l/6aUAHgObGCfDxDwyWWPqDhuTHkv9bYLZ2N4ZNCkiK02yRAcAOJaKBiyvM14kIimmTdsXu+LwWO1r+ZAMsnjgM/EgOVQAa8wDYpUT5oGmbgNCqX04Mfu/QbTwhSlvdEPUjVFNhRMAyhonxe1E+5ofh0Xx/U4wQD2loC+iSk6wiktKUb8L3dMAz6sSB8qEVrl2Tufbp/U19F3rFj9fPfTF0k5b6r6gSlIA4mo19yg0aTG6pWEzLQT+N/HcbQ3BHbvE9pKIjGlBVZMKAAhaV925KdGihTqtMZQNbnGJGHYrjbQ/KZ6G/nMtE9a5AD2xBKncRxY+QyJtCyXEyr8ILRgTqA1NIXt1qcKx5JroAFsZP/HPisLxqr5f596F3rsp6PM3vImxNaWQwQc4AM+AAF4teOtRB2IrVEH1OsMX/kMc67/CoEA2xO2CDhHVTW0cAGXahnY5CAF2tZmMdyGeJ0VHSqUYoEJoUiRnMi8G+9nZANrvj2QpDuK+1uNp3Cik/F8wtm6FcNNLGeLzsa3+PivAAOCkTTxUTIiV2sx8MpUnZu5NtEEir5VYJuRclIZjnvXkAOOwxEKY/BwUmvv0yJlvuSQnrkHkZJuTTKSVmRt4UrhVAOo/u/j30ivKlkvfnoQQ/nCDVVNteiJOYnkhkaVAm1svAPKmlyK4IM6zmuR/dgWcy/tXWErkbDcwTG7Xf19QC4HNAA=="
+    },
+    "__added__f11ba79e111adbc813705cd17f1b565806b3d206": {
+      "b64": "AQIADLsaDKsmoKjBMS0wYRZ4nCfYeMgAXNH0fwH1BS6cV9QAjssv0jbJ2RWyN5e/EJsFcEFW8C5kC5MB1TL4Y9UnSr8AAA=="
+    },
     "__branch_head__main": "\"f11ba79e111adbc813705cd17f1b565806b3d206\"",
     "__branch_head__refs/tags/t/ü": "\"0847dca2ee951b935b4c81e61e0eab26683d3925\"",
     "__branch_head_prev__main": "\"0847dca2ee951b935b4c81e61e0eab26683d3925\"",

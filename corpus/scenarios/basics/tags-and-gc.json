@@ -20,7 +20,7 @@
     { "op": "snapshot", "repo": "r", "as": "gone", "commit": "$t1", "expect": {"error": "UnknownCommitError"} }
   ],
   "final": {
-    "__gc_lease__": "{\"owner\":\"lease-2\",\"expires\":0}",
+    "__gc_lease__": "{\"owner\":\"lease-1\",\"expires\":0}",
     "__kvgit_version__": "4"
   }
 }

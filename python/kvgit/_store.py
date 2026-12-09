@@ -50,13 +50,14 @@ merge agree about a key exactly when they point at the same blob.
 
 Content two commits share is one key, so a sweep may delete an orphan's
 content only if no live commit uses it — including a commit a writer is
-in the middle of making. Every sweep therefore runs under the
-``__gc_lease__`` key, and every commit batch is a ``cas_many`` expecting
-the lease record its writer read after waiting any live lease out: no
-batch lands while a sweep runs. A batch that landed earlier carries an
-``__inflight__`` marker for its commit, removed by the write that
-publishes it, and a sweep marks from those markers as well as from the
-branch heads. So every live commit — published, in flight, or younger
+in the middle of making. Every sweep therefore removes under the
+``__gc_lease__`` key, in pieces, and every commit batch is a
+``cas_many`` expecting the lease record its writer read after waiting
+any live lease out: no batch lands while a piece is removed. A batch
+that landed earlier carries an ``__inflight__`` marker for its commit,
+removed by the write that publishes it, and a sweep marks from those
+markers as well as from the branch heads, reading both again, with the
+commits, before each piece. So every live commit — published, in flight, or younger
 than ``min_age`` — is marked, and everything an orphan alone held goes
 with it.
 
@@ -616,10 +617,12 @@ def gc(
     a crash or an interrupted write, or from a store swept by an earlier
     kvgit, which no orphan keyset points at.
 
-    Runs under the store's GC lease. No commit batch can land while it
-    is held, and every commit written but not yet published carries an
-    in-flight marker the sweep marks from, so this is safe beside
-    concurrent writers at any ``min_age``, 0 included. If another sweep
+    Works out what is live without the store's GC lease, then removes
+    in pieces under it, giving it up between pieces. No commit batch can
+    land while it is held, so writers wait out a piece at most, and a
+    sweep with nothing to remove never takes it. Before each piece the
+    sweep reads in-flight markers, heads and commits again, so this is
+    safe beside concurrent writers at any ``min_age``, 0 included. If another sweep
     holds the lease, ``wait=True`` waits it out and ``wait=False``
     raises :class:`GcBusy`. ``lease_ttl`` bounds what a sweep that
     crashes holding the lease costs writers; a running sweep renews the

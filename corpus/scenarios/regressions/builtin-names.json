@@ -29,6 +29,18 @@
     { "op": "diff", "repo": "r", "a": "$m1", "b": "$merged", "expect": { "added": ["__proto__", "hasOwnProperty"], "removed": ["constructor"], "modified": [] } }
   ],
   "final": {
+    "__added__0c09faa7cbeeac2cb0f8074f233356e35f3b9ba7": {
+      "b64": "AQEAVX9MCxooFWC0CtLw1BN5PzW04KjECuKODjMOnTJtu74CAByvpthRxlgX0EyEFnPQJdz07UmENUBwWNOjZgjRfjK2ADMRLuFO5GnD61L+kDIuyB3UBKAJPVZabXHOd8vIEk47AA=="
+    },
+    "__added__1e1a7d3d1710e703c0ed28b87dacea036530d103": {
+      "b64": "AQEAktZsg9ml7Eqb1VDx/5Sp5F+0OPmg8/76ZfD14eEkZr8DABIsWXCDvUOLf21yr3XQJZSImWR3EbgGvdLNgvppcT2zABabW4I8YrZMp+X4RWoTyNXQb07OUipYvCuKeE3PNgmwAFEvJq2jw9Y0rDxrErezPLULsJY8P22ZJCQWGchOx4/yAA=="
+    },
+    "__added__b0cffbcb71d8c712703f568bf4d87b2f1ec935ed": {
+      "b64": "AQEAIiTzhy3ag4tetJKKpLkmUuC0IWvleSNjiQ7nBCgP8bYCAByvpthRxlgX0EyEFnPQJdz07UmENUBwWNOjZgjRfjK2ADMRLuFO5GnD61L+kDIuyB3UBKAJPVZabXHOd8vIEk47AA=="
+    },
+    "__added__f5200226f7402db8016ec0905e87f959deb67733": {
+      "b64": "AQEALol+KmxKkjFDcfcItl2XFMJQsXvizHsDV++KWYoxFWQCADv8JpWU72SSKOmnS6sA8ELvyR1azG++4xo4LoDUI4j+AGKLSdltzel6Qw3U9ZdwWJngmpaPeTSR5LcEyuM6QNwCAA=="
+    },
     "__branch_head__main": "\"0c09faa7cbeeac2cb0f8074f233356e35f3b9ba7\"",
     "__branch_head__side": "\"b0cffbcb71d8c712703f568bf4d87b2f1ec935ed\"",
     "__branch_head_prev__main": "\"f5200226f7402db8016ec0905e87f959deb67733\"",

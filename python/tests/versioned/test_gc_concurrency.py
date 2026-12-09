@@ -20,7 +20,7 @@ from __future__ import annotations
 import threading
 import time
 
-from support import clean_orphans, deep_clean, fork, pointers, root_of, worktree
+from support import clean_orphans, deep_clean, fork, litter, pointers, root_of, worktree
 
 from kvgit import _core
 from kvgit._store import (
@@ -434,20 +434,26 @@ class TestDeepClean:
         assert [n for n in stranded if store.get(NODE_PREFIX + n)] == []
         assert worktree(store)["live"] == "keep me"
 
-    def test_no_batch_can_land_under_a_sweep(self):
+    def test_no_batch_can_land_while_a_sweep_removes(self):
         """The lease is load-bearing: a batch expecting the record read
-        before the sweep began cannot land while the sweep runs, nor
-        after it, and one expecting the current record lands once it is
-        over."""
-        store = ScanHookStore()
-        worktree(store).commit()
-        before = store.get(GC_LEASE_KEY)
+        before the sweep took it cannot land while the sweep removes,
+        nor after, and one expecting the current record lands once it
+        is over."""
         attempts: list[bool] = []
 
-        def a_batch_mid_sweep():
-            attempts.append(store.cas_many({GC_LEASE_KEY: before}, {"stray": b"x"}))
+        class OnLease(Memory):
+            def cas_many(self, expected, writes, removes=()):
+                won = super().cas_many(expected, writes, removes)
+                if won and GC_LEASE_KEY in writes and not attempts:
+                    attempts.append(
+                        super().cas_many({GC_LEASE_KEY: before}, {"stray": b"x"})
+                    )
+                return won
 
-        store.arm(AFTER_COMMIT_ROOT_SCAN, a_batch_mid_sweep)
+        store = OnLease()
+        worktree(store).commit()
+        litter(store)
+        before = store.get(GC_LEASE_KEY)
         deep_clean(store, min_age=3600)
 
         assert attempts == [False]

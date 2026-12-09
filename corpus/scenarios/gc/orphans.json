@@ -28,13 +28,16 @@
     { "op": "log", "repo": "r", "branch": "main", "expect": ["$m1", "$root"] }
   ],
   "final": {
+    "__added__8399adb03d58a7a982c2b601a20398d4d0ef8889": {
+      "b64": "AQEAXBtCDgF25TxvQtC1Yi/AsHSN2HmK8AExk3vtxutKyxUBAHnwdqvdGadS23Jnv/8vkCIWHRIN6pGf2sov/fwkyoyWAA=="
+    },
     "__branch_head__main": "\"8399adb03d58a7a982c2b601a20398d4d0ef8889\"",
     "__branch_head_prev__main": "\"821bf06b4dcb406ea508a4a992eadc22f29850cd\"",
     "__commit_root__821bf06b4dcb406ea508a4a992eadc22f29850cd": "\"a01262f23a252767acf71bcd9d1ca8deca5fda1519228657ef7d44990698fd30\"",
     "__commit_root__8399adb03d58a7a982c2b601a20398d4d0ef8889": "\"5c1b420e0176e53c6f42d0b5622fc0b0748dd8798af00131937bedc6eb4acb15\"",
     "__commit_time__821bf06b4dcb406ea508a4a992eadc22f29850cd": "1700001000.5",
     "__commit_time__8399adb03d58a7a982c2b601a20398d4d0ef8889": "1700001000.5",
-    "__gc_lease__": "{\"owner\":\"lease-3\",\"expires\":0}",
+    "__gc_lease__": "{\"owner\":\"lease-2\",\"expires\":0}",
     "__kvgit_version__": "4",
     "__parent_commit__821bf06b4dcb406ea508a4a992eadc22f29850cd": "[]",
     "__parent_commit__8399adb03d58a7a982c2b601a20398d4d0ef8889": "[\"821bf06b4dcb406ea508a4a992eadc22f29850cd\"]",

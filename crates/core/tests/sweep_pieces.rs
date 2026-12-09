@@ -1,6 +1,7 @@
-//! A sweep's removal in pieces, the lease given up between them: what a
-//! writer lands between two pieces comes to hold stays, and a sweep
-//! that stops part way is finished by the next one.
+//! A sweep marks without the lease and removes in pieces, the lease
+//! given up between them: what a writer lands while the sweep marks, or
+//! between two pieces, comes to hold stays, and a sweep that stops part
+//! way is finished by the next one.
 
 use kvgit_core::error::Error;
 use kvgit_core::json::{Value, dumps, loads};
@@ -9,6 +10,7 @@ use kvgit_core::layout::{
     EMPTY_HASH, GC_LEASE_KEY, ROOT_COMMIT, STORAGE_VERSION_KEY, blob_key, branch_head, commit_root,
     commit_time, parent_commit,
 };
+use kvgit_core::lease::lease_expiry;
 use kvgit_core::machine::{Cas, Machine, Reply, Request, Step, Write};
 use kvgit_core::merge::Rules;
 use kvgit_core::ops::{self, Op, Out};
@@ -345,4 +347,70 @@ fn a_sweep_that_stops_part_way_is_finished_by_the_next() {
 
     assert_eq!(store.run(sweep(None), |_, _| {}), Ok(Value::Int(0)));
     assert_eq!(store.keys(), whole.keys());
+}
+
+/// Whether `r` is the mark phase's read of every parent record, after
+/// its scans of heads and commits.
+fn reading_parents(r: &Request) -> bool {
+    matches!(r, Request::Items(prefix) if prefix == "__parent_commit__")
+}
+
+fn lease_held(store: &Store) -> bool {
+    lease_expiry(store.data.get(GC_LEASE_KEY).map(Vec::as_slice)) > store.clock
+}
+
+#[test]
+fn a_sweep_with_nothing_to_remove_never_takes_the_lease() {
+    let (mut store, _) = with_orphans(&[]);
+    let mut writes = 0;
+    let result = store.run(sweep(None), |_, r| {
+        if matches!(r, Request::Cas(_)) {
+            writes += 1;
+        }
+    });
+    assert_eq!(result, Ok(Value::Int(0)));
+    assert_eq!(writes, 0);
+    assert!(!store.data.contains_key(GC_LEASE_KEY));
+}
+
+#[test]
+fn a_commit_while_the_sweep_marks_keeps_what_it_shares_with_an_orphan() {
+    // The commit lands after the sweep scanned commits: its records read
+    // as those of a commit whose root is gone, its list as one that
+    // outlived its commit, until the check before the first piece.
+    let (mut store, _) = with_orphans(&[&[("x", "shared"), ("y", "orphan only")]]);
+    let mut landed = None;
+    let result = store.run(sweep(None), |store, r| {
+        if reading_parents(r) && landed.is_none() {
+            assert!(!lease_held(store), "the sweep marks under the lease");
+            landed = Some(store.commit(&[("z", "shared")]));
+        }
+    });
+    assert_eq!(result, Ok(Value::Int(1)));
+    let landed = landed.unwrap();
+    for key in [parent_commit(&landed), commit_time(&landed)] {
+        assert!(store.data.contains_key(&key), "{key} went");
+    }
+    let values = store.read_all(&landed);
+    assert_eq!(values["z"], "shared");
+    assert_eq!(values["a"], "live");
+    assert!(!store.data.contains_key(&blob_key(b"orphan only")));
+}
+
+#[test]
+fn a_head_moved_to_an_orphan_while_the_sweep_marks_brings_it_back() {
+    let (mut store, orphans) = with_orphans(&[&[("k1", "one")], &[("k2", "two")]]);
+    let tip = orphans[1].clone();
+    let mut moved = false;
+    let result = store.run(sweep(None), |store, r| {
+        if reading_parents(r) && !moved {
+            store.set_head("back", &tip);
+            moved = true;
+        }
+    });
+    assert_eq!(result, Ok(Value::Int(0)));
+    let values = store.read_all(&tip);
+    assert_eq!(values["k1"], "one");
+    assert_eq!(values["k2"], "two");
+    assert!(store.data.contains_key(&commit_root(&orphans[0])));
 }

@@ -65,7 +65,14 @@ describe('the content cache', () => {
     expect(before.entries).toBeGreaterThan(0)
 
     const other = await Repo.open(new View(backend))
-    await other.gc({ minAge: 0 })
+    // Something for the sweep to remove, so it takes the lease.
+    const side = await other.worktree('main')
+    side.set('orphaned', enc.encode('left behind'))
+    await side.commit()
+    await side.reset(commit)
+    // minAge -1: the orphan is old enough however few milliseconds ago
+    // it was written.
+    await other.gc({ minAge: -1 })
     // The next read of the lease, which any commit makes, finds the
     // sweep's record and empties the cache.
     const wt = await repo.worktree('main')

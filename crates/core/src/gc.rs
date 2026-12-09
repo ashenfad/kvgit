@@ -8,13 +8,18 @@
 //! namespaces for what no commit refers to at all, the leftovers of a
 //! crash or an interrupted write.
 //!
-//! A sweep runs under the store's GC lease. No commit's batch lands
-//! while it is held, and every commit written but not published carries
-//! an in-flight marker the sweep marks from, so a sweep is safe beside
-//! writers at any `min_age`, 0 included. The sweep renews the lease as
-//! it goes, and its removals expect the record it last wrote, so a
-//! sweep that stalled past its lease, which a writer may then have
-//! released and written under, removes nothing.
+//! A sweep works out what is live without the store's GC lease, and
+//! takes it only to remove, in pieces, giving it up between them. No
+//! commit's batch lands while the lease is held, so writers wait out a
+//! piece at most, and none at all for a sweep with nothing to remove.
+//! Before each piece the sweep reads again what writers may have
+//! changed since it last looked: in-flight markers (every commit written
+//! but not published carries one), heads, and commits. Anything those
+//! reach is live, so a sweep is safe beside writers at any `min_age`, 0
+//! included. The sweep renews the lease while it holds it, and its
+//! removals expect the record it last wrote, so a sweep that stalled
+//! past its lease, which a writer may then have released and written
+//! under, removes nothing more.
 
 use crate::added::Added;
 use crate::error::Error;
@@ -81,6 +86,8 @@ struct Held {
     ttl: f64,
     /// Whether the sweep still holds it: false once released.
     live: bool,
+    /// When it was taken.
+    taken: f64,
 }
 
 impl Held {
@@ -119,27 +126,49 @@ fn lost() -> Error {
     )
 }
 
-/// Run a sweep under the lease, and return how many commits it removed.
-/// A sweep that outlives its lease finishes, and notes it.
+/// Run a sweep, and return how many commits it removed. A sweep that
+/// outlives its lease finishes, and notes it.
 pub async fn gc(io: &Io, shape: Shape, args: &Gc, notes: &mut Notes) -> Result<u64, Error> {
-    let mut held = loop {
-        if args.wait {
-            wait_for_gc(io, None).await?;
-        }
-        match acquire(io, args.lease_ttl).await {
-            Err(Error::GcBusy(_)) if args.wait => continue,
-            taken => break taken?,
-        }
-    };
+    // Read first: a record another sweep wrote since this repository
+    // last read one empties its content cache, so the mark reads the
+    // store as it is. Beside a running sweep, `wait: false` fails now,
+    // not after the work.
+    let raw = io.get_one(GC_LEASE_KEY).await?;
+    if !args.wait
+        && let Some(busy) = busy(raw.as_deref(), io.wall())
+    {
+        return Err(busy);
+    }
     // A sweep reads every live node once; leaving them in the content
     // cache would only push out what commits and reads use.
     io.pass_cache(true);
-    let swept = sweep(io, shape, args, &mut held, notes).await;
+    let mut lease = None;
+    let swept = sweep(io, shape, args, &mut lease, notes).await;
     io.pass_cache(false);
-    let given_up = release(io, &mut held, notes).await;
+    let given_up = match lease.as_mut() {
+        Some(held) => release(io, held, notes).await,
+        None => Ok(()),
+    };
     let removed = swept?;
     given_up?;
     Ok(removed)
+}
+
+/// The error for a lease record `raw` that is live at `now`, if it is.
+fn busy(raw: Option<&[u8]>, now: f64) -> Option<Error> {
+    let expiry = lease_expiry(raw);
+    if expiry <= now {
+        return None;
+    }
+    let owner = raw
+        .and_then(safe_loads)
+        .and_then(|r| r.get("owner").cloned())
+        .unwrap_or(Value::Null);
+    Some(Error::GcBusy(format!(
+        "A sweep holds the GC lease (owner {}, expires in {:.1}s)",
+        crate::json::dumps(&owner, false),
+        expiry - now
+    )))
 }
 
 /// Take the lease by compare-and-swap, or fail: the write expects
@@ -150,18 +179,8 @@ pub async fn gc(io: &Io, shape: Shape, args: &Gc, notes: &mut Notes) -> Result<u
 async fn acquire(io: &Io, ttl: f64) -> Result<Held, Error> {
     let raw = io.get_one(GC_LEASE_KEY).await?;
     let now = io.wall();
-    let expiry = lease_expiry(raw.as_deref());
-    if expiry > now {
-        let owner = raw
-            .as_deref()
-            .and_then(safe_loads)
-            .and_then(|r| r.get("owner").cloned())
-            .unwrap_or(Value::Null);
-        return Err(Error::GcBusy(format!(
-            "A sweep holds the GC lease (owner {}, expires in {:.1}s)",
-            crate::json::dumps(&owner, false),
-            expiry - now
-        )));
+    if let Some(busy) = busy(raw.as_deref(), now) {
+        return Err(busy);
     }
     let expires = now + ttl;
     let owner = Value::Str(io.owner().await?);
@@ -186,6 +205,7 @@ async fn acquire(io: &Io, ttl: f64) -> Result<Held, Error> {
         expires,
         ttl,
         live: true,
+        taken: now,
     })
 }
 
@@ -235,9 +255,11 @@ impl Marks {
         io: &Io,
         shape: &Shape,
         roots: Vec<String>,
-        lease: &mut Held,
+        lease: Option<&mut Held>,
     ) -> Result<(), Error> {
-        lease.keep(io).await?;
+        if let Some(lease) = lease {
+            lease.keep(io).await?;
+        }
         let nodes = &self.nodes;
         let (items, visited) =
             walk_many(io.clone(), shape.clone(), roots, |h| nodes.contains(h)).await?;
@@ -274,13 +296,13 @@ impl Marks {
     }
 }
 
-/// Mark and sweep. The caller holds the lease, so nothing this removes
-/// can be written again underneath it.
+/// Mark, without the lease, then remove under it. `lease` is the lease
+/// the removal holds last, if it took one, for the caller to give up.
 async fn sweep(
     io: &Io,
     shape: Shape,
     args: &Gc,
-    lease: &mut Held,
+    lease: &mut Option<Held>,
     notes: &mut Notes,
 ) -> Result<u64, Error> {
     let cutoff = io.now().await? - args.min_age;
@@ -317,13 +339,11 @@ async fn sweep(
     // a head that doesn't resolve marks nothing, and its commits stay
     // young orphans until `min_age` and a repair settle it. All heads
     // are read at once, here, and checked against the commit scan below.
-    lease.keep(io).await?;
     let head_keys = io.scan(BRANCH_HEAD_PREFIX).await?;
     let mut heads = io.get(head_keys.clone()).await?;
 
     // Every commit and its parents, read at once, so history is walked
     // in memory rather than a read per generation.
-    lease.keep(io).await?;
     let commits: Vec<String> = io
         .scan(COMMIT_ROOT_PREFIX)
         .await?
@@ -335,7 +355,6 @@ async fn sweep(
     let mut rootless: BTreeSet<String> = BTreeSet::new();
     let mut parents: HashMap<String, Vec<String>> = HashMap::with_capacity(commits.len());
     {
-        lease.keep(io).await?;
         let mut found = io.items(PARENT_COMMIT_PREFIX).await?;
         // A commit with records but no root lost it to a sweep that
         // stopped part way; its records go now.
@@ -370,7 +389,6 @@ async fn sweep(
         match raw.as_deref().and_then(loads_str) {
             Some(commit) if known.contains(&commit) => tips.push(commit),
             _ => {
-                lease.keep(io).await?;
                 let branch = &key[BRANCH_HEAD_PREFIX.len()..];
                 if let Some(head) = resolve_head(io, branch, false, Some(raw), notes).await? {
                     tips.push(head);
@@ -401,7 +419,6 @@ async fn sweep(
         if unknown.is_empty() {
             break;
         }
-        lease.keep(io).await?;
         let found = io
             .get(unknown.iter().map(|c| parent_commit(c)).collect())
             .await?;
@@ -416,7 +433,6 @@ async fn sweep(
     // without one, its tree, walked past what the lists marked. Since a
     // commit's tree is its list and the tree of a parent, and every
     // parent of a live commit is live, the two together mark it all.
-    lease.keep(io).await?;
     let lists = io.items(ADDED_PREFIX).await?;
     let listed: HashSet<String> = lists
         .keys()
@@ -436,11 +452,10 @@ async fn sweep(
         .iter()
         .filter_map(|c| found.get(&commit_root(c)).and_then(|r| loads_str(r)))
         .collect();
-    marks.trees(io, &shape, roots, lease).await?;
+    marks.trees(io, &shape, roots, None).await?;
 
     // Unreached commits, old enough to go or young enough to keep. One
     // with no time a number can be read from is left alone.
-    lease.keep(io).await?;
     let candidates: Vec<String> = commits
         .into_iter()
         .filter(|c| !marks.commits.contains(c))
@@ -469,7 +484,7 @@ async fn sweep(
         }
     }
     // Young orphans are kept whole, so what they hold is live too.
-    marks.trees(io, &shape, young, lease).await?;
+    marks.trees(io, &shape, young, None).await?;
 
     // Everything an orphan alone holds. Content is keyed by what it
     // holds, so an orphan's blob or node may be one a live commit uses;
@@ -481,7 +496,6 @@ async fn sweep(
         .filter_map(|(_, r)| r.clone())
         .filter(|r| r != EMPTY_HASH.as_str())
         .collect();
-    lease.keep(io).await?;
     let mut content = match orphan_content(io, &shape, roots.clone(), &marks).await {
         Ok(content) => content,
         Err(Error::Host) => return Err(Error::Host),
@@ -525,7 +539,6 @@ async fn sweep(
     }
 
     if args.deep {
-        lease.keep(io).await?;
         // What no orphan's tree points at: a crash's leftovers, an
         // interrupted write, a damaged orphan's content.
         for key in io.scan(&shape.prefix).await? {
@@ -559,16 +572,10 @@ async fn sweep(
         known: &mut known,
         parents: &mut parents,
     };
-    remove(
-        io,
-        &shape,
-        &mut removal,
-        &mut seen,
-        lease,
-        notes,
-        args.piece_keys,
-    )
-    .await?;
+    if removal.is_empty() {
+        return Ok(0);
+    }
+    remove(io, &shape, &mut removal, &mut seen, lease, notes, args).await?;
     Ok(removal.removed)
 }
 
@@ -652,64 +659,77 @@ struct Seen<'a> {
 }
 
 /// Remove in pieces, each under the lease, which is given up between
-/// them so writers can land. Before each piece after the first, what
-/// was written meanwhile is checked: an orphan a head, marker or new
+/// them so writers can land. Before each piece, what was written since
+/// the sweep last looked is checked: an orphan a head, marker or new
 /// commit now reaches is live again, and content a new commit holds
-/// stays. A piece that can't take the lease back, another sweep having
-/// it, stops the removal there, for that sweep to finish.
+/// stays. A piece after the first that can't take the lease back,
+/// another sweep having it, stops the removal there, for that sweep to
+/// finish.
 async fn remove(
     io: &Io,
     shape: &Shape,
     removal: &mut Removal,
     seen: &mut Seen<'_>,
-    lease: &mut Held,
+    lease: &mut Option<Held>,
     notes: &mut Notes,
-    fixed: Option<usize>,
+    args: &Gc,
 ) -> Result<(), Error> {
-    let mut size = fixed.unwrap_or(FIRST_PIECE);
-    let mut held_since = io.wall();
-    let mut first = true;
-    while !removal.is_empty() {
-        if !first {
-            // Writers get as long as the lease was held, so a sweep
-            // holds it half the time at most.
-            let held = io.wall() - held_since;
-            release(io, lease, notes).await?;
-            io.wait(held.max(PIECE_GAP)).await?;
-            match acquire(io, lease.ttl).await {
-                Ok(taken) => *lease = taken,
-                Err(Error::GcBusy(_)) => return Ok(()),
-                Err(e) => return Err(e),
+    let mut size = args.piece_keys.unwrap_or(FIRST_PIECE);
+    loop {
+        let held = match lease.as_mut() {
+            None => {
+                let taken = loop {
+                    if args.wait {
+                        wait_for_gc(io, None).await?;
+                    }
+                    match acquire(io, args.lease_ttl).await {
+                        Err(Error::GcBusy(_)) if args.wait => continue,
+                        taken => break taken?,
+                    }
+                };
+                lease.insert(taken)
             }
-            held_since = io.wall();
-            recheck(io, shape, removal, seen, lease).await?;
-            if removal.is_empty() {
-                break;
+            Some(last) => {
+                // Writers get as long as the lease was held, so a sweep
+                // holds it half the time at most.
+                let held_for = io.wall() - last.taken;
+                release(io, last, notes).await?;
+                io.wait(held_for.max(PIECE_GAP)).await?;
+                match acquire(io, args.lease_ttl).await {
+                    Ok(taken) => {
+                        *last = taken;
+                        last
+                    }
+                    Err(Error::GcBusy(_)) => return Ok(()),
+                    Err(e) => return Err(e),
+                }
             }
-        }
-        first = false;
+        };
+        recheck(io, shape, removal, seen, held).await?;
         let keys = removal.take(size, seen.known);
         if keys.is_empty() {
-            continue;
+            return Ok(());
         }
         // Only under the lease as last renewed: a writer that released
         // a lapsed lease may have written what these removals would take.
-        lease.keep(io).await?;
+        held.keep(io).await?;
         let started = io.wall();
         let count = keys.len();
         let cas = Cas {
-            expect: vec![(GC_LEASE_KEY.to_string(), Some(lease.record.clone()))],
+            expect: vec![(GC_LEASE_KEY.to_string(), Some(held.record.clone()))],
             writes: vec![],
             removes: keys,
         };
         if !io.cas(cas).await? {
             return Err(lost());
         }
-        if fixed.is_none() {
+        if args.piece_keys.is_none() {
             size = next_piece(count, io.wall() - started);
         }
+        if removal.is_empty() {
+            return Ok(());
+        }
     }
-    Ok(())
 }
 
 /// What was written while the lease was given up, against what is left
@@ -801,7 +821,7 @@ async fn recheck(
         }
     }
     seen.marks.commits.extend(fresh);
-    seen.marks.trees(io, shape, walk, lease).await?;
+    seen.marks.trees(io, shape, walk, Some(lease)).await?;
     removal.content.retain(|k| !seen.marks.holds(k, shape));
     Ok(())
 }
