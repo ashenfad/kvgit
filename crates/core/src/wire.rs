@@ -9,14 +9,15 @@
 //! hash, recomputed from the rebuilt root and the recorded time and
 //! info, checks the whole commit.
 
+use crate::added::Added;
 use crate::ancestry;
 use crate::error::Error;
 use crate::history::generations;
 use crate::json::Value;
 use crate::keyset::{self, Entry};
 use crate::layout::{
-    EMPTY_HASH, ROOT_COMMIT, commit_root, commit_time, in_flight_key, info_key, parent_commit,
-    parent_gens,
+    EMPTY_HASH, ROOT_COMMIT, added_key, commit_root, commit_time, in_flight_key, info_key,
+    parent_commit, parent_gens,
 };
 use crate::lease::{IN_FLIGHT_TTL, try_land, under_lease, wait_for_gc};
 use crate::machine::{Cas, Io, Write};
@@ -327,7 +328,15 @@ pub async fn replay(io: &Io, wc: WireCommit) -> Result<Replayed, Error> {
         )));
     }
 
-    // One batch, as a commit is written: blobs, nodes, records.
+    // One batch, as a commit is written: blobs, nodes, records, and the
+    // added list, of what the rebuild over the first parent's tree wrote
+    // and what the updated entries name (chunked values don't transfer).
+    let added = Added {
+        nodes: updated.nodes.iter().map(|(hash, _)| hash.clone()).collect(),
+        blobs: wc.updates.iter().map(|(_, blob, _)| blob.clone()).collect(),
+        chunks: Vec::new(),
+    };
+    writes.insert(added_key(&wc.hash), Write::Bytes(added.encode()));
     let prefix = keyset::shape().prefix;
     for (hash, bytes) in updated.nodes {
         writes.insert(format!("{prefix}{hash}"), Write::Bytes(bytes));

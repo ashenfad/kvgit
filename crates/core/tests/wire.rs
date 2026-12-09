@@ -1,5 +1,6 @@
 //! The wire walk and replay between two stores this test holds: a
 //! history walked from one replays into the other record for record,
+//! added lists included,
 //! a replay of a commit already there only re-marks it, and a commit
 //! whose values, parents or generations don't check out is refused
 //! with nothing of it written.
@@ -8,8 +9,8 @@ use kvgit_core::error::Error;
 use kvgit_core::json::{Value, dumps, loads};
 use kvgit_core::keyset::{Entry, shape};
 use kvgit_core::layout::{
-    EMPTY_HASH, ROOT_COMMIT, STORAGE_VERSION_KEY, blob_key, branch_head, commit_root, commit_time,
-    in_flight_key, info_key, parent_commit, parent_gens,
+    EMPTY_HASH, ROOT_COMMIT, STORAGE_VERSION_KEY, added_key, blob_key, branch_head, commit_root,
+    commit_time, in_flight_key, info_key, parent_commit, parent_gens,
 };
 use kvgit_core::machine::{Cas, Machine, Reply, Request, Step, Write};
 use kvgit_core::merge::Rules;
@@ -260,6 +261,12 @@ fn a_history_replays_record_for_record() {
             assert_eq!(dst.data.get(&key), src.data.get(&key), "{key}");
         }
         assert!(dst.data.contains_key(&in_flight_key(c)));
+    }
+    // Rebuilt over the same parent's tree, each commit gets the list its
+    // source wrote, byte for byte.
+    for c in &commits {
+        assert!(src.data.contains_key(&added_key(c)));
+        assert_eq!(dst.data.get(&added_key(c)), src.data.get(&added_key(c)));
     }
     // and replayed again, each is already there
     for w in &walked {
