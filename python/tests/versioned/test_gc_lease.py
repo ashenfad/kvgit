@@ -330,6 +330,33 @@ class TestLeaseArithmetic:
         assert store.get(GC_LEASE_KEY) is not None
         assert not lease_is_live(store)
 
+    def test_piece_keys_splits_the_removal(self):
+        def sweep(piece_keys):
+            class Watching(Memory):
+                batches = None
+
+                def cas_many(self, expected, writes, removes=()):
+                    removes = list(removes)
+                    won = super().cas_many(expected, writes, removes)
+                    if won and removes and self.batches is not None:
+                        self.batches.append(len(removes))
+                    return won
+
+            store = Watching()
+            s = worktree(store)
+            s["k"] = 1
+            s.commit()
+            orphan(s)
+            store.batches = []
+            removed = s.repo.gc(min_age=0, piece_keys=piece_keys)
+            return removed, len(list(store.keys())), store.batches
+
+        whole, pieces = sweep(None), sweep(1)
+        assert whole[:2] == pieces[:2]
+        assert whole[0] == 1
+        assert len(whole[2]) == 1
+        assert len(pieces[2]) > 1
+
     def test_a_sweep_with_nothing_to_remove_leaves_the_lease_alone(self):
         store = Memory()
         s = worktree(store)

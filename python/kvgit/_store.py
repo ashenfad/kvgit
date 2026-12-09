@@ -603,6 +603,7 @@ def gc(
     deep: bool = False,
     wait: bool = True,
     lease_ttl: float = GC_LEASE_TTL,
+    piece_keys: int | None = None,
     now: Clock | None = None,
 ) -> int:
     """Sweep what no live commit reaches; return how many commits went.
@@ -611,7 +612,7 @@ def gc(
     flight (written, not yet published), or if it is younger than
     ``min_age`` seconds — which is policy alone: how long abandoned work
     lingers. Everything an orphan alone held goes with it: its commit
-    metadata, blobs, HAMT nodes and chunks. ``deep=True`` adds a scan of
+    metadata and added list, blobs, HAMT nodes and chunks. ``deep=True`` adds a scan of
     the whole ``kvgit:blob:``, ``kvgit:keyset:`` and ``kvgit:chunk:``
     namespaces for content no commit references at all — leftovers from
     a crash or an interrupted write, or from a store swept by an earlier
@@ -622,12 +623,15 @@ def gc(
     land while it is held, so writers wait out a piece at most, and a
     sweep with nothing to remove never takes it. Before each piece the
     sweep reads in-flight markers, heads and commits again, so this is
-    safe beside concurrent writers at any ``min_age``, 0 included. If another sweep
+    safe beside concurrent writers at any ``min_age``, 0 included.
+    ``piece_keys`` fixes how many keys a piece removes; by default
+    pieces are sized by how fast the store removes. If another sweep
     holds the lease, ``wait=True`` waits it out and ``wait=False``
     raises :class:`GcBusy`. ``lease_ttl`` bounds what a sweep that
     crashes holding the lease costs writers; a running sweep renews the
     lease, and one that stalls past it between renewals, so that a
-    writer released it, removes nothing and raises :class:`GcBusy`.
+    writer released it, removes nothing more and raises
+    :class:`GcBusy`; the next sweep finishes what it left.
 
     Raises:
         GcBusy: with ``wait=False``, if another sweep holds the lease.
@@ -644,6 +648,7 @@ def gc(
         deep=deep,
         wait=wait,
         lease_ttl=lease_ttl,
+        piece_keys=piece_keys,
     )
     if removed:
         logging.getLogger("kvgit.orphans").debug(
