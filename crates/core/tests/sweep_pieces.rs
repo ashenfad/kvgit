@@ -1,14 +1,18 @@
 //! A sweep marks without the lease and removes in pieces, the lease
 //! given up between them: what a writer lands while the sweep marks, or
 //! between two pieces, comes to hold stays, and a sweep that stops part
-//! way is finished by the next one.
+//! way is finished by the next one. A sweep also gives live commits
+//! without an added list, as older kvgit wrote them, a list that names
+//! all their trees hold beyond their first parents', a batch at a time.
 
+use kvgit_core::added::Added;
 use kvgit_core::error::Error;
+use kvgit_core::gc::{BACKFILL_BATCH, BACKFILL_BUDGET};
 use kvgit_core::json::{Value, dumps, loads};
 use kvgit_core::keyset::{Entry, shape};
 use kvgit_core::layout::{
-    EMPTY_HASH, GC_LEASE_KEY, ROOT_COMMIT, STORAGE_VERSION_KEY, blob_key, branch_head, commit_root,
-    commit_time, parent_commit,
+    ADDED_PREFIX, EMPTY_HASH, GC_LEASE_KEY, ROOT_COMMIT, STORAGE_VERSION_KEY, added_key, blob_key,
+    branch_head, commit_root, commit_time, parent_commit,
 };
 use kvgit_core::lease::lease_expiry;
 use kvgit_core::machine::{Cas, Machine, Reply, Request, Step, Write};
@@ -123,7 +127,14 @@ impl Store {
 
     /// Commit `sets` on `main` from its head; the new head.
     fn commit(&mut self, sets: &[(&str, &str)]) -> String {
-        let base = self.head("main");
+        let head = self.head("main");
+        self.change(&head, sets, &[])
+    }
+
+    /// Commit `sets` and `removals` on `main` as a worktree at `base`
+    /// would: a merge with the head, if the head has moved on.
+    fn change(&mut self, base: &str, sets: &[(&str, &str)], removals: &[&str]) -> String {
+        let current = self.head("main");
         let updates = sets
             .iter()
             .map(|(k, v)| {
@@ -134,11 +145,11 @@ impl Store {
             .collect();
         let args = CommitArgs {
             branch: "main".into(),
-            base: base.clone(),
-            current: base,
+            base: base.into(),
+            current,
             shape: shape(),
             updates,
-            removals: vec![],
+            removals: removals.iter().map(|k| k.to_string()).collect(),
             chunks: vec![],
             info: None,
             on_moved: OnMoved::Merge,
@@ -226,6 +237,57 @@ impl Store {
                 }
             }
         }
+    }
+
+    /// Take every added list out of the store, as if older kvgit had
+    /// written its commits; the lists taken.
+    fn drop_lists(&mut self) -> BTreeMap<String, Vec<u8>> {
+        let lists = self.lists();
+        for key in lists.keys() {
+            self.data.remove(key);
+        }
+        lists
+    }
+
+    fn lists(&self) -> BTreeMap<String, Vec<u8>> {
+        self.data
+            .iter()
+            .filter(|(k, _)| k.starts_with(ADDED_PREFIX))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
+    fn parents(&self, commit: &str) -> Vec<String> {
+        let Value::Array(parents) = loads(&self.data[&parent_commit(commit)]).unwrap() else {
+            panic!("parents")
+        };
+        parents
+            .into_iter()
+            .map(|p| p.as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// The nodes and blobs of `commit`'s tree.
+    fn contents(&self, commit: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+        let root = loads(&self.data[&commit_root(commit)])
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
+        let data = &self.data;
+        let (items, nodes) =
+            Machine::new(|io| kvgit_core::tree::walk_many(io, shape(), vec![root], |_| false))
+                .run(|keys| {
+                    keys.iter()
+                        .filter_map(|k| data.get(k).map(|v| (k.clone(), v.clone())))
+                        .collect()
+                })
+                .unwrap();
+        let blobs = items
+            .into_iter()
+            .map(|(_, raw)| Entry::decode(&raw).unwrap().blob)
+            .collect();
+        (nodes.into_iter().collect(), blobs)
     }
 
     /// The store's keys, the lease aside.
@@ -413,4 +475,95 @@ fn a_head_moved_to_an_orphan_while_the_sweep_marks_brings_it_back() {
     assert_eq!(values["k1"], "one");
     assert_eq!(values["k2"], "two");
     assert!(store.data.contains_key(&commit_root(&orphans[0])));
+}
+
+/// Forty keys, enough for a tree of more than one level.
+fn forty() -> Vec<(String, String)> {
+    (0..40)
+        .map(|i| (format!("k{i}"), format!("v{i}")))
+        .collect()
+}
+
+fn pairs(sets: &[(String, String)]) -> Vec<(&str, &str)> {
+    sets.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect()
+}
+
+#[test]
+fn a_sweep_gives_old_commits_the_lists_they_would_have_written() {
+    let mut store = Store::new();
+    store.commit(&pairs(&forty()));
+    store.commit(&[("k3", "changed"), ("k17", "changed too"), ("new", "n")]);
+    let head = store.head("main");
+    store.change(&head, &[], &["k5", "k6", "k7", "k8", "k9"]);
+    store.commit(&[("k1", "once more")]);
+    let written = store.drop_lists();
+    assert_eq!(written.len(), 4);
+
+    assert_eq!(store.run(sweep(None), |_, _| {}), Ok(Value::Int(0)));
+    assert_eq!(store.lists(), written);
+}
+
+#[test]
+fn a_merge_gets_a_list_of_all_it_holds_beyond_its_first_parent() {
+    // Written on its second parent's tree, a merge's own list need not
+    // name what it took from that parent; the backfilled one must.
+    let mut store = Store::new();
+    let base = store.commit(&pairs(&forty()));
+    store.commit(&[("k1", "ours")]);
+    let merge = store.change(&base, &[("k2", "theirs"), ("k30", "theirs too")], &["k4"]);
+    let parents = store.parents(&merge);
+    assert_eq!(parents.len(), 2);
+    store.drop_lists();
+
+    store.run(sweep(None), |_, _| {}).unwrap();
+    let list = Added::decode(&store.data[&added_key(&merge)]).unwrap();
+    let (nodes, blobs) = store.contents(&merge);
+    let (first_nodes, first_blobs) = store.contents(&parents[0]);
+    for node in nodes {
+        assert!(list.nodes.contains(&node) || first_nodes.contains(&node));
+    }
+    for blob in blobs {
+        assert!(list.blobs.contains(&blob) || first_blobs.contains(&blob));
+    }
+}
+
+#[test]
+fn a_sweep_backfills_for_its_budget_and_leaves_the_rest_to_the_next() {
+    let mut store = Store::new();
+    for i in 0..BACKFILL_BATCH + 40 {
+        let key = format!("k{i}");
+        store.commit(&[(key.as_str(), "v")]);
+    }
+    let written = store.drop_lists();
+    // Every write takes longer than the budget, so one batch is all.
+    store
+        .run(sweep(None), |s, r| {
+            if matches!(r, Request::Cas(_)) {
+                s.clock += BACKFILL_BUDGET * 2.0;
+            }
+        })
+        .unwrap();
+    assert_eq!(store.lists().len(), BACKFILL_BATCH);
+
+    store.run(sweep(None), |_, _| {}).unwrap();
+    assert_eq!(store.lists(), written);
+}
+
+#[test]
+fn a_commit_missing_a_node_of_its_own_gets_no_list() {
+    let mut store = Store::new();
+    store.commit(&pairs(&forty()));
+    let damaged = store.commit(&[("k1", "changed")]);
+    let after = store.commit(&[("k2", "changed")]);
+    store.drop_lists();
+    let root = loads(&store.data[&commit_root(&damaged)]).unwrap();
+    store
+        .data
+        .remove(&format!("{}{}", shape().prefix, root.as_str().unwrap()));
+
+    store.run(sweep(None), |_, _| {}).unwrap();
+    assert!(!store.data.contains_key(&added_key(&damaged)));
+    // Its child's list is read against an empty tree there: more than
+    // the child added, which is safe.
+    assert!(store.data.contains_key(&added_key(&after)));
 }

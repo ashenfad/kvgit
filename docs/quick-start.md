@@ -434,7 +434,7 @@ repo.gc(min_age=0)  # sweep unreachable commits immediately
 
 For a long-lived store, run `gc()` periodically — from a scheduled job for a shared Postgres store, or at a quiet moment in an embedding process for a local one. It is safe to run while other writers are committing, at any `min_age` -- `0` included. `min_age` is purely your policy on how long abandoned work lingers before it is taken. Content referenced by any live commit is never deleted.
 
-Each commit stores a short list of what it added, so a sweep marks live content from those lists instead of walking every commit's tree. Commits written by older kvgit have no list, and a sweep walks their trees as before.
+Each commit stores a short list of what it added, so a sweep marks live content from those lists instead of walking every commit's tree. Commits written by older kvgit have no list: a sweep walks their trees as before and gives them lists as it goes, as many as it can in about half a second, so an older store catches up over a few sweeps.
 
 ### How a sweep runs beside writers
 

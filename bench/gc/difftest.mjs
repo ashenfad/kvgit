@@ -5,7 +5,9 @@
 // Differential test: random histories written by the new kvgit (with
 // added lists), swept by today's GC (kvgit 0.5.0) and by the new GC on
 // identical copies. The two must leave the same keys (lists aside), and
-// every branch and tag must stay readable after the new sweep.
+// every branch and tag must stay readable after the new sweep. Then half
+// the branches go and both sweep again, so the new sweep leans on the
+// lists its first sweep gave commits that had none.
 // The kvgit under test (this checkout's build) and a released one to
 // compare with: KVGIT_OLD names that one's dist directory.
 const W = process.env.KVGIT_NEW ?? new URL('../../ts/dist', import.meta.url).pathname
@@ -120,6 +122,31 @@ function dropLastNode(raw) {
   return Uint8Array.from([raw[0], count - 1, ...raw.subarray(items, last), ...raw.subarray(at)])
 }
 
+// Whether the new sweep's store `b` matches the old one's `a`: the same
+// keys, lists aside, the same count removed, every kept commit whole,
+// and no list left for a commit gone. `before` is the store as both
+// sweeps found it, where every kept commit must already be whole.
+async function compare(before, a, b, removedA, removedB) {
+  const ka = await keyset(a, true)
+  const kb = await keyset(b, true)
+  const onlyA = [...ka].filter((k) => !kb.has(k))
+  const onlyB = [...kb].filter((k) => !ka.has(k))
+  const kept = new Set()
+  for await (const k of a.keys('__commit_root__')) kept.add(k.slice('__commit_root__'.length))
+  const lostBefore = await missing(before, kept)
+  if (lostBefore.length) throw new Error(`the checker is wrong: ${lostBefore.length} missing before the sweep`)
+  const lost = await missing(b, kept)
+  if (lost.length) onlyB.push(`${lost.length} missing from kept commits' trees, e.g. ${lost[0]}`)
+  const strays = []
+  for await (const k of b.keys('__added__')) if (!(await b.has('__commit_root__' + k.slice(9)))) strays.push(k)
+  if (onlyA.length || onlyB.length || removedA !== removedB || strays.length) {
+    return {
+      problem: `removed ${removedA} vs ${removedB}; only old kept ${onlyA.length}, only new kept ${onlyB.length}, stray lists ${strays.length} ${JSON.stringify(onlyA.slice(0, 3))} ${JSON.stringify(onlyB.slice(0, 3))}`,
+    }
+  }
+  return { problem: null, refs: kept.size }
+}
+
 async function copy(from, Mem) {
   const to = new Mem()
   for await (const [k, v] of from.items()) await to.set(k, v)
@@ -169,30 +196,33 @@ for (let seed = 1; seed <= runs; seed++) {
         const b = await copy(kv, NewMem)
         const ra = await OLD.Repo.open(a, { codec: 'bytes', now })
         const rb = await NEW.Repo.open(b, { codec: 'bytes', now })
-        const removedA = await ra.gc({ minAge, deep })
-        const removedB = await rb.gc({ minAge, deep, pieceKeys: process.env.PIECES ? Number(process.env.PIECES) : undefined })
-        const ka = await keyset(a, true)
-        const kb = await keyset(b, true)
-        const onlyA = [...ka].filter((k) => !kb.has(k))
-        const onlyB = [...kb].filter((k) => !ka.has(k))
-        const kept = new Set()
-        for await (const k of a.keys('__commit_root__')) kept.add(k.slice('__commit_root__'.length))
-        const lostBefore = await missing(kv, kept)
-        if (lostBefore.length) throw new Error(`the checker is wrong: ${lostBefore.length} missing before any sweep`)
-        const lost = await missing(b, kept)
-        const refs = kept.size
-        if (lost.length) onlyB.push(`${lost.length} missing from kept commits' trees, e.g. ${lost[0]}`)
-        // lists left must belong to commits still there
-        const strays = []
-        for await (const k of b.keys('__added__')) if (!(await b.has('__commit_root__' + k.slice(9)))) strays.push(k)
-        if (onlyA.length || onlyB.length || removedA !== removedB || strays.length) {
+        const pieceKeys = process.env.PIECES ? Number(process.env.PIECES) : undefined
+        const listed = async () => { const out = new Set(); for await (const k of b.keys('__added__')) out.add(k); return out }
+        const before = await listed()
+        let removedA = await ra.gc({ minAge, deep })
+        let removedB = await rb.gc({ minAge, deep, pieceKeys })
+        const backfilled = [...(await listed())].filter((k) => !before.has(k)).length
+        let found = await compare(kv, a, b, removedA, removedB)
+        let round = 1
+        if (!found.problem) {
+          round = 2
+          const branches = (await ra.branches.list()).sort()
+          for (const name of branches.filter((_, i) => i % 2 === 1)) {
+            await ra.branches.delete(name)
+            await rb.branches.delete(name)
+          }
+          removedA = await ra.gc({ minAge: 0, deep })
+          removedB = await rb.gc({ minAge: 0, deep, pieceKeys })
+          found = await compare(a, a, b, removedA, removedB)
+        }
+        if (found.problem) {
           failures++
-          console.log(`FAIL seed ${seed} drop ${drop} deep ${deep} minAge ${minAge}: removed ${removedA} vs ${removedB}; only old kept ${onlyA.length}, only new kept ${onlyB.length}, stray lists ${strays.length}`, onlyA.slice(0, 3), onlyB.slice(0, 3))
+          console.log(`FAIL seed ${seed} drop ${drop} deep ${deep} minAge ${minAge} round ${round}: ${found.problem}`)
         } else if (seed === 1 && !deep && minAge === 300) {
-          console.log(`ok seed 1 drop ${drop}: ${JSON.stringify(stats)}, ${lists} lists (${dropped} dropped), removed ${removedB}, ${refs} kept commits whole`)
+          console.log(`ok seed 1 drop ${drop}: ${JSON.stringify(stats)}, ${lists} lists (${dropped} dropped, ${backfilled} backfilled), ${found.refs} commits kept whole after two sweeps`)
         }
       }
     }
   }
 }
-console.log(failures ? `${failures} FAILURES` : `all ${runs * 3 * 4} sweeps agree`)
+console.log(failures ? `${failures} FAILURES` : `all ${runs * 3 * 4} pairs of sweeps agree, twice each`)

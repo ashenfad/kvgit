@@ -707,6 +707,83 @@ async fn diff_noting_missing(
     Ok((out, missing))
 }
 
+/// What a tree holds beyond another: its nodes and entries.
+pub type Beyond = (Vec<String>, Vec<(String, Vec<u8>)>);
+
+/// For each `(base, tree)` pair, what the tree at `tree` holds that the
+/// tree at `base` doesn't hold in the same place: the hashes of its
+/// nodes that differ from `base`'s there, and its entries (key and
+/// value) that are new or changed. Every other node and entry of `tree`
+/// sits in a subtree or leaf `base` has too. A node of `base` the store
+/// lacks reads as empty, which names more; `None` for a pair whose
+/// `tree` lacks a node the walk reached, as nothing complete can be
+/// said of it. All the pairs are read a level at a time, together.
+pub async fn beyond_many(
+    io: Io,
+    shape: Shape,
+    pairs: Vec<(String, String)>,
+) -> Result<Vec<Option<Beyond>>, TreeError> {
+    let mut nodes = Nodes::new(io, shape, HashMap::new())?;
+    let mut out: Vec<(Beyond, bool)> = vec![Default::default(); pairs.len()];
+    let mut level: Vec<(usize, Side, Side, usize)> = pairs
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (base, tree))| base != tree)
+        .map(|(i, (base, tree))| (i, Side::Hash(base), Side::Hash(tree), 0))
+        .collect();
+    while !level.is_empty() {
+        let hashes: Vec<String> = level
+            .iter()
+            .flat_map(|(_, a, b, _)| [a, b])
+            .filter_map(|s| match s {
+                Side::Hash(h) => Some(h.clone()),
+                Side::Items(_) => None,
+            })
+            .collect();
+        nodes.fetch(&hashes).await?;
+        let mut next = Vec::new();
+        for (i, a, b, depth) in level {
+            let ((held, entries), missing) = &mut out[i];
+            if let Side::Hash(hash) = &b
+                && hash != EMPTY_HASH.as_str()
+                && matches!(nodes.find(hash), Found::Node(_))
+            {
+                held.push(hash.clone());
+            }
+            let a_node = side_node(&nodes, a, &mut false);
+            let b_node = side_node(&nodes, b, missing);
+            match (&a_node, &b_node) {
+                (Node::Leaf(a_items), Node::Leaf(b_items)) => {
+                    for (k, v) in b_items {
+                        if a_items.get(k) != Some(v) {
+                            entries.push((k.clone(), decode_value(k, v)?));
+                        }
+                    }
+                }
+                _ => {
+                    let mut a_children = children_at(&a_node, depth);
+                    for (chunk, b_child) in children_at(&b_node, depth) {
+                        let a_child = a_children
+                            .remove(&chunk)
+                            .unwrap_or_else(|| Side::Hash(EMPTY_HASH.clone()));
+                        if let (Side::Hash(x), Side::Hash(y)) = (&a_child, &b_child)
+                            && x == y
+                        {
+                            continue;
+                        }
+                        next.push((i, a_child, b_child, depth + 1));
+                    }
+                }
+            }
+        }
+        level = next;
+    }
+    Ok(out
+        .into_iter()
+        .map(|(beyond, missing)| (!missing).then_some(beyond))
+        .collect())
+}
+
 /// A side's node; one the store lacks reads as empty, and sets
 /// `missing`.
 fn side_node(nodes: &Nodes, side: Side, missing: &mut bool) -> Node {
