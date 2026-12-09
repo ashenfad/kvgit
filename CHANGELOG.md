@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Storage: every commit stores an added list.** `__added__<commit>` names the tree nodes, blobs and chunks a commit added, transferred commits included; no version change, and commits without one are walked.
+- **`gc` takes `piece_keys` (Python) and `pieceKeys` (TypeScript).** Fixes how many keys each piece of a sweep's removal takes; by default a piece takes about a tenth of a second.
+
+### Changed
+- **Sweeps mark from added lists.** A routine sweep reads history and lists in a few range reads and walks only the trees of commits without a list.
+- **Sweeps mark without the GC lease.** Removal runs in pieces, each under the lease and given up between them, so writers wait out one piece at most; a sweep with nothing to remove never takes it.
+
 ## [0.5.2] - 2026-12-04
 
 ### Fixed

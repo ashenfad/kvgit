@@ -176,7 +176,7 @@ This is the merge with the base chosen by the caller rather than found in histor
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `gc(*, min_age=3600, deep=False, wait=True, lease_ttl=60)` | `int` | Reclaim what no branch, tag or in-flight commit reaches; returns how many commits were removed |
+| `gc(*, min_age=3600, deep=False, wait=True, lease_ttl=60, piece_keys=None)` | `int` | Reclaim what no branch, tag or in-flight commit reaches; returns how many commits were removed |
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
@@ -184,6 +184,7 @@ This is the merge with the base chosen by the caller rather than found in histor
 | `deep` | `False` | Also scan the content namespaces for anything no commit references — crash leftovers. See [`deep=True`](#deeptrue--reclaiming-commit-less-artifacts). |
 | `wait` | `True` | Wait for another sweep's lease; `False` raises [`GcBusy`](#errors) instead |
 | `lease_ttl` | `60` | Seconds a crashed sweep can hold writers up; a running sweep renews its lease. See [The GC lease](#the-gc-lease). |
+| `piece_keys` | `None` | Keys each piece of the removal takes. By default pieces are sized to take about a tenth of a second on the store at hand. |
 
 Nothing sweeps implicitly — deleting a branch or tag doesn't. Run `gc()` when it suits the deployment: a scheduled job for a shared Postgres store, a quiet moment in the embedding process for a local one. See [Orphan Cleanup](#orphan-cleanup).
 
@@ -192,7 +193,7 @@ Nothing sweeps implicitly — deleting a branch or tag doesn't. Run `gc()` when 
 A repository remembers what its store never rewrites: tree nodes, and each commit's parents, generations, time and info. Every worktree and snapshot of the repository shares that memory, from any thread. Over a networked backend it turns most of a commit's reads, and most of a snapshot's, into none: a commit on a warm repository makes one read and two writes.
 
 - **What it never holds.** A commit's root, which is the store's answer to whether a commit exists, so `snapshot(commit=)` of a swept commit still raises and a tag on one still reads as `dangling`. Blobs and chunks, which can be large and are rarely read twice. Branch heads, tags, the GC lease, anything else that changes. Absence: a key missing now can be written by the next commit.
-- **When it empties.** Every sweep rewrites the GC lease record, and every commit reads that record beside HEAD. A record different from the last one seen means a sweep ran, in this process or any other, on this host or another, so the cache empties before the commit builds on anything the sweep may have removed. A sweep that finds nothing to delete empties it too. With `gc()` on a schedule the cost is one re-warm per run; in a tight loop the cache would stay cold.
+- **When it empties.** Every sweep that removes anything rewrites the GC lease record, and every commit reads that record beside HEAD. A record different from the last one seen means a sweep ran, in this process or any other, on this host or another, so the cache empties before the commit builds on anything the sweep may have removed. Every sweep reads the record before it marks, so one that follows another's empties the cache first; a sweep that finds nothing to delete writes no record and leaves the cache alone. With `gc()` on a schedule the cost is one re-warm per run; in a tight loop the cache would stay cold.
 - **What it can't see.** Keys removed outside kvgit: a `DELETE` in SQL, a truncated table, a directory emptied under a running process. Existence checks still go to the store, so those read as missing where it matters. But restart processes after editing a store by hand. Reads and removals made through `repo.store`, the backend itself, bypass the cache the same way.
 - **Its size.** `cache_bytes` bounds it, least recently used first out, 32 MB by default: tens of thousands of tree nodes. Each `Repo` has its own, so a process that opens many pays for each; share one `Repo` per store instead.
 
@@ -860,7 +861,7 @@ When branches or tags are deleted, the commits they referenced may become unreac
 
 Reachability is decided by walking live branch heads. [Tags](#tags) need no special case: a tag is a branch head under a reserved name, so it keeps its commit's whole ancestry alive by being walked with everything else.
 
-`gc()` finds everything it deletes by walking the keyset of each orphan commit it is removing, and deletes the orphan's commit metadata and whatever in its keyset — blobs, HAMT nodes, chunks — nothing live shares. "Live" is every commit the mark phase saw: reachable from a branch head or tag, in flight (below), or an orphan younger than `min_age`. Content is keyed by what it holds, so an orphan's blob may be the very key a live commit uses; what makes deleting it safe is that the sweep runs under the [GC lease](#the-gc-lease), which no commit batch can land beside, so the mark phase has seen every commit that could point at it.
+Every commit stores an [added list](storage.md#added-lists): the tree nodes it wrote and the blobs and chunks of the entries it changed. `gc()` marks live content from the lists of live commits, and finds what it deletes in the lists of the orphans it removes; it walks the keyset only of a commit without a list, as older kvgit wrote them. It deletes each orphan's commit metadata and list, and whatever the orphan held — blobs, HAMT nodes, chunks — that nothing live shares. "Live" is every commit the sweep saw: reachable from a branch head or tag, in flight (below), or an orphan younger than `min_age`. Content is keyed by what it holds, so an orphan's blob may be the very key a live commit uses; what makes deleting it safe is that each piece of the removal runs under the [GC lease](#the-gc-lease), which no commit batch can land beside, after the sweep has looked again for commits written since it marked.
 
 `min_age` is policy alone — how long abandoned work lingers before it is taken — and any value is safe beside concurrent writers, `0` included.
 
@@ -885,16 +886,19 @@ Either kind waits for another sweep's lease by default; `wait=False` raises [`Gc
 
 ### The GC lease
 
-A sweep deletes whatever its mark phase did not see, so it is only correct if no commit it should have seen can appear while it runs. Every sweep establishes that itself rather than asking the caller to promise it.
+A sweep deletes whatever it did not see live, so it is only correct if no commit it should have seen can appear between what it read and what it deletes. Every sweep establishes that itself rather than asking the caller to promise it. It marks without the lease, then removes in pieces, each under the lease and each after checking again for what landed since.
 
 The lease lives in one reserved key, `__gc_lease__`, holding `{"owner": <opaque id>, "expires": <unix time>}`. Absent, expired, or bytes that do not decode all mean "no live lease"; any of those may be taken over by a CAS against exactly those bytes, so two sweeps racing the same dead lease cannot both win.
 
 | Step | What happens |
 |------|--------------|
 | Version check | Refuse a store stamped with another layout than the one this code reads, *before* touching the lease key, so such a store comes out of the call with nothing written to it. |
-| Acquire | CAS the lease key. On a live lease held by someone else, wait it out — or, with `wait=False`, raise [`GcBusy`](#gcbusy). |
-| Sweep | Mark from in-flight markers, then branch heads, then young orphans; delete the rest. |
-| Release | In a `finally`: CAS our own bytes to an expired record carrying our owner id. A failed release means the lease was already reclaimed by someone else, and theirs is left alone. |
+| Read | Read the lease record. With `wait=False`, a live lease held by someone else raises [`GcBusy`](#gcbusy) now, before any work. |
+| Mark | Without the lease: from in-flight markers, then branch heads, then young orphans, from added lists. A sweep that finds nothing to remove stops here, the lease untouched. |
+| Acquire | For each piece, CAS the lease key. On a live lease held by someone else, wait it out — or, with `wait=False`, raise `GcBusy` — before the first piece; another sweep taking it before a later piece ends this one there, for that sweep to finish. |
+| Check | Read in-flight markers, heads and the commit namespace again: a commit written since is live, so is any orphan it reaches, and what they hold leaves the removal. |
+| Remove | One batch of deletes, conditional on our lease record: orphan roots first, then content, then commit records and lists. |
+| Release | Between pieces, and in a `finally`: CAS our own bytes to an expired record carrying our owner id. A failed release means the lease was already reclaimed by someone else, and theirs is left alone. |
 
 Writers hold up their end inside the store's own atomicity. Every path that writes something a sweep could delete — or that makes a commit reachable — reads the lease, waits while a live one is held, and then writes with a [`cas_many`](#compare-and-swap) that expects the lease key to still hold the bytes it read:
 
@@ -909,9 +913,9 @@ Writers hold up their end inside the store's own atomicity. Every path that writ
 
 Every acquisition writes a fresh owner id and release writes an expired record rather than deleting the key, so bytes a writer read before a sweep can never match again: a sweep that starts after the read makes the write fail, and the writer waits and tries again. The head writes check their target commit exists and write the head against the same lease record, so `branches.create(at=...)`, `reset` and `tags.create` aimed at a commit a concurrent sweep collects report it gone rather than installing a head that names nothing.
 
-`lease_ttl` (default 60 seconds) bounds what a crashed holder costs: writers wait out a lease's remaining term and no longer. A running sweep renews its lease whenever less than half of it is left, so the TTL needn't cover a whole sweep, only the longest step between renewals (one batched read of a history level or of the trees). A writer that finds a lease lapsed but never released (its sweep died, or stalled past it) releases it before writing; a stalled sweep then fails its next renewal or its removal, both conditional on the record it last wrote, and raises `GcBusy` having removed nothing. A sweep that ran past its lease between renewals logs a warning at `kvgit.orphans` naming the overrun.
+`lease_ttl` (default 60 seconds) bounds what a crashed holder costs: writers wait out a lease's remaining term and no longer. A running sweep renews its lease whenever less than half of it is left, so the TTL needn't cover a piece, only the longest step between renewals (one batched read of the check, or one removal batch). A writer that finds a lease lapsed but never released (its sweep died, or stalled past it) releases it before writing; a stalled sweep then fails its next renewal or its removal, both conditional on the record it last wrote, and raises `GcBusy` having removed nothing more. The next sweep finishes the job from what the stopped one left: an orphan whose root is gone has its list's content removed with its records. A sweep that ran past its lease between renewals logs a warning at `kvgit.orphans` naming the overrun.
 
-The price is that writers wait while a sweep runs, including the mark phase, which walks every live commit's keyset once; on a large store, schedule sweeps for quiet moments.
+The price is small: writers wait out one piece of a removal at most, and never the marking.
 
 ### Commits between their write batch and their HEAD advance
 
@@ -919,7 +923,7 @@ A commit lands in two steps: the batch that writes its nodes, blobs, chunks and 
 
 So the batch also writes an in-flight marker, `__inflight__<commit>`, holding the time its protection lapses (`IN_FLIGHT_TTL`, 600 seconds), and the publishing write removes it in the same atomic step that moves HEAD. A sweep reads the markers *before* the branch heads: a commit published after its marker was read is under a head read later, and one published before has no marker to miss. So a commit in flight is marked live whatever `min_age` says, and a sweep never deletes a commit whose writer is about to publish it — or whose writer is still reading it back, as the merge path does.
 
-A writer that abandons its attempt withdraws its markers, each only if it still holds the bytes that writer wrote (another writer producing the identical commit rewrites the key, and its protection stays); one that dies leaves them, and they lapse, after which the next sweep takes the commit like any other orphan. The publishing write also expects the lease record — the one its latest batch landed against, so the common case costs no extra read — which keeps a publish from landing between a sweep's scans and its removals. And it expects each marker to hold the bytes its writer wrote, so a writer that took longer than `IN_FLIGHT_TTL` to publish — whose marker lapsed and may have been reaped along with its commit — gets an error instead of a head over a commit that is gone.
+A writer that abandons its attempt withdraws its markers, each only if it still holds the bytes that writer wrote (another writer producing the identical commit rewrites the key, and its protection stays); one that dies leaves them, and they lapse, after which the next sweep takes the commit like any other orphan. The publishing write also expects the lease record — the one its latest batch landed against, so the common case costs no extra read — which keeps a publish from landing between a piece's check and its removals. And it expects each marker to hold the bytes its writer wrote, so a writer that took longer than `IN_FLIGHT_TTL` to publish — whose marker lapsed and may have been reaped along with its commit — gets an error instead of a head over a commit that is gone.
 
 **A writer that bypasses kvgit is still exposed**: a process editing the backend directly, or an older kvgit (which the storage version stamp locks out), can land writes a sweep never saw.
 

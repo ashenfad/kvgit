@@ -434,14 +434,16 @@ repo.gc(min_age=0)  # sweep unreachable commits immediately
 
 For a long-lived store, run `gc()` periodically — from a scheduled job for a shared Postgres store, or at a quiet moment in an embedding process for a local one. It is safe to run while other writers are committing, at any `min_age` -- `0` included. `min_age` is purely your policy on how long abandoned work lingers before it is taken. Content referenced by any live commit is never deleted.
 
+Each commit stores a short list of what it added, so a sweep marks live content from those lists instead of walking every commit's tree. Commits written by older kvgit have no list, and a sweep walks their trees as before.
+
 ### How a sweep runs beside writers
 
 Blobs, keyset nodes and chunks are keyed by what they hold, so an orphan's blob and a blob a *brand-new* commit just wrote are literally the same key whenever the bytes match. A sweep may take an orphan's content only if it has seen every commit that could point at it, and kvgit makes that true rather than asking you to quiesce the store:
 
-* Every sweep takes a lease under the reserved key `__gc_lease__`, and every commit batch is written with a `cas_many` that expects the lease record its writer read. No batch lands while a sweep runs; a writer that tries waits, and lands after.
+* A sweep works out what is live without holding anything, then removes in short pieces, each under a lease at the reserved key `__gc_lease__`. Every commit batch is written with a `cas_many` that expects the lease record its writer read, so no batch lands during a piece; a writer that tries waits, and lands after. Before each piece the sweep reads markers, heads and commits again, so whatever landed in the meantime is kept.
 * Every batch carries an `__inflight__` marker for its commit, removed by the write that publishes it. A sweep marks from those markers as well as from branch heads, so a commit written but not yet published is live, not garbage.
 
-Writers do wait while a sweep runs, so on a large store, sweep at quiet moments. By default `gc()` waits for another sweep's lease; `wait=False` raises `kvgit.GcBusy` instead:
+Writers wait out one piece at most: pieces are sized to take about a tenth of a second, and `piece_keys` fixes how many keys each removes. A sweep with nothing to remove takes no lease at all. By default `gc()` waits for another sweep's lease; `wait=False` raises `kvgit.GcBusy` instead:
 
 ```python
 try:
@@ -458,7 +460,7 @@ except kvgit.GcBusy:
 repo.gc(deep=True)
 ```
 
-`lease_ttl` (default 60 seconds) bounds the damage from a sweep that crashes holding the lease: writers wait out its remaining term and no longer. A running sweep renews its lease as it goes, and one that stalls past it, so that a waiting writer released it, removes nothing and raises `GcBusy`.
+`lease_ttl` (default 60 seconds) bounds the damage from a sweep that crashes holding the lease: writers wait out its remaining term and no longer. A running sweep renews its lease as it goes, and one that stalls past it, so that a waiting writer released it, removes nothing more and raises `GcBusy`; the next sweep finishes what it left.
 
 A writer that bypasses kvgit is still exposed -- a process editing the backend directly. Older kvgit is locked out of a v4 store by its version stamp.
 
