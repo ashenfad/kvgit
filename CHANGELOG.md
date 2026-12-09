@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Sweeps mark from added lists.** A routine sweep reads history and lists in a few range reads and walks only the trees of commits without a list.
+- **Sweeps give older commits lists.** Each sweep spends up to about half a second writing lists for live commits older kvgit wrote, so an existing store catches up over a few sweeps.
 - **Sweeps mark without the GC lease.** Removal runs in pieces, each under the lease and given up between them, so writers wait out one piece at most; a sweep with nothing to remove never takes it.
 
 ## [0.5.2] - 2026-12-04

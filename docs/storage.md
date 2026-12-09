@@ -91,11 +91,12 @@ they read, and a transfer refuses them.
 ## Added lists
 
 A commit's added list names what it adds to the tree it was built on,
-one of its parents' (a transferred commit's is its first parent's): the
-tree nodes it writes, and the blobs and chunks of every entry it
-updates. That tree and the list together name everything the commit's
-tree holds, so a sweep marks live content from lists instead of walking
-trees. A list may name more than the commit added, never less.
+one of its parents' (its first parent's for a transferred commit, or
+for one a sweep gave a list): the tree nodes it writes, and the blobs
+and chunks of every entry it updates. That tree and the list together
+name everything the commit's tree holds, so a sweep marks live content
+from lists instead of walking trees. A list may name more than the
+commit added, never less.
 
 The bytes are a version byte, `1`, then three sections in turn (nodes,
 blobs, chunks), each a LEB128 count and that many items, sorted and
@@ -122,6 +123,12 @@ younger than its `min_age`: from their lists, walking the tree only of
 a commit without one. What orphan commits held beyond that goes, with
 their records and lists.
 
+A live commit without a list, its tree not empty, is given one: what
+its tree holds beyond its first parent's, by the rules above. Each
+sweep gives as many as it can in about half a second, in batches of
+512, so a store older kvgit wrote gets its lists over a few sweeps.
+These writes need no lease: a list only adds marks.
+
 It removes in pieces, each under `__gc_lease__`, and gives the lease up
 between them. Every write a sweep must see expects the lease record, so
 none lands during a piece. Before each piece the sweep reads markers,
@@ -141,5 +148,5 @@ written by kvgit 0.3 read once their stamp is raised to 4, which kvgit
 0.4's first commit to a store does; nothing they hold is rewritten.
 
 Added lists change no version. A commit without one, as older kvgit
-writes them, is swept by walking its tree, and a list an older sweep
-leaves behind with its commit gone is removed by the next sweep.
+writes them, is walked until a sweep gives it one, and a list an older
+sweep leaves behind with its commit gone is removed by the next sweep.

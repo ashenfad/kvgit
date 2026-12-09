@@ -217,8 +217,9 @@ nothing points at. `repo.gc({ minAge, deep, wait, leaseTtl, pieceKeys })`
 (or `gcStore(store, opts)` on a raw store) reclaims them, with everything
 only they held: records, blobs and HAMT nodes. Each commit stores a short
 list of what it added, so a sweep marks live content from those lists
-rather than walking every tree; a commit older kvgit wrote has none, and
-its tree is walked.
+rather than walking every tree. A commit older kvgit wrote has none: its
+tree is walked, and each sweep gives such commits lists for about half a
+second, so an older store catches up over a few sweeps.
 
 **It is safe beside concurrent writers,** as in Python kvgit:
 

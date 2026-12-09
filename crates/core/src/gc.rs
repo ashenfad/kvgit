@@ -20,6 +20,11 @@
 //! removals expect the record it last wrote, so a sweep that stalled
 //! past its lease, which a writer may then have released and written
 //! under, removes nothing more.
+//!
+//! Live content is marked from the commits' added lists, walking the
+//! tree only of a commit without one, and a sweep gives live commits
+//! without one a list as it goes, for a bounded time, so a store older
+//! kvgit wrote stops being walked over a few sweeps.
 
 use crate::added::Added;
 use crate::error::Error;
@@ -35,7 +40,7 @@ use crate::layout::{
 use crate::lease::{GC_WAIT_POLL, lease_expiry, released, wait_for_gc};
 use crate::machine::{Cas, Io, Write};
 use crate::store::{dumps, loads_str, safe_loads};
-use crate::tree::{Shape, walk_many};
+use crate::tree::{Shape, beyond_many, walk_many};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Where chunks live: content a value refers to beside its blob.
@@ -67,6 +72,13 @@ const MAX_PIECE: usize = 16_384;
 const PIECE_TARGET: f64 = 0.1;
 /// Seconds writers get between pieces, at least: two of their polls.
 const PIECE_GAP: f64 = 2.0 * GC_WAIT_POLL;
+
+/// Live commits without an added list given one per batch, a batch
+/// read a tree level at a time.
+pub const BACKFILL_BATCH: usize = 512;
+/// Seconds a sweep spends at most, a batch's overrun aside, giving
+/// lists to live commits without one.
+pub const BACKFILL_BUDGET: f64 = 0.5;
 
 /// A piece's size from the last one's pace: what removes in about
 /// [`PIECE_TARGET`].
@@ -448,11 +460,16 @@ async fn sweep(
     let found = io
         .get(unlisted.iter().map(|c| commit_root(c)).collect())
         .await?;
-    let roots: Vec<String> = unlisted
-        .iter()
-        .filter_map(|c| found.get(&commit_root(c)).and_then(|r| loads_str(r)))
+    let unlisted: Vec<(String, String)> = unlisted
+        .into_iter()
+        .filter_map(|c| {
+            let root = found.get(&commit_root(&c)).and_then(|r| loads_str(r))?;
+            Some((c, root))
+        })
         .collect();
+    let roots = unlisted.iter().map(|(_, root)| root.clone()).collect();
     marks.trees(io, &shape, roots, None).await?;
+    backfill(io, &shape, &unlisted, &parents).await?;
 
     // Unreached commits, old enough to go or young enough to keep. One
     // with no time a number can be read from is left alone.
@@ -823,6 +840,80 @@ async fn recheck(
     seen.marks.commits.extend(fresh);
     seen.marks.trees(io, shape, walk, Some(lease)).await?;
     removal.content.retain(|k| !seen.marks.holds(k, shape));
+    Ok(())
+}
+
+/// Give live commits that have no added list one, as many as
+/// [`BACKFILL_BUDGET`] allows, so later sweeps mark them from lists
+/// rather than walking their trees. A commit's list is what its tree
+/// holds beyond its first parent's, which is live whenever it is: the
+/// sweep's own walk, which skips what any live commit holds, would name
+/// too little once that commit went. A list adds marks and is the same
+/// bytes whoever writes it, so no lease is needed; one written for a
+/// commit another sweep removes meanwhile is removed by the next. A
+/// commit with an empty tree, the root commit among them, costs nothing
+/// to walk and gets none. `unlisted` pairs each commit with its root.
+async fn backfill(
+    io: &Io,
+    shape: &Shape,
+    unlisted: &[(String, String)],
+    parents: &HashMap<String, Vec<String>>,
+) -> Result<(), Error> {
+    let started = io.wall();
+    let todo: Vec<&(String, String)> = unlisted
+        .iter()
+        .filter(|(_, root)| root != EMPTY_HASH.as_str())
+        .collect();
+    for batch in todo.chunks(BACKFILL_BATCH) {
+        if io.wall() - started >= BACKFILL_BUDGET {
+            break;
+        }
+        let first = |c: &String| parents.get(c).and_then(|ps| ps.first());
+        let found = io
+            .get(
+                batch
+                    .iter()
+                    .filter_map(|(c, _)| first(c).map(|p| commit_root(p)))
+                    .collect(),
+            )
+            .await?;
+        let mut whose = Vec::new();
+        let mut pairs = Vec::new();
+        for (c, tree) in batch.iter().copied() {
+            let base = first(c)
+                .and_then(|p| found.get(&commit_root(p)))
+                .and_then(|r| loads_str(r))
+                .unwrap_or_else(|| EMPTY_HASH.clone());
+            whose.push(c);
+            pairs.push((base, tree.clone()));
+        }
+        let beyond = beyond_many(io.clone(), shape.clone(), pairs).await?;
+        let mut writes = Vec::new();
+        for (c, beyond) in whose.into_iter().zip(beyond) {
+            // A commit missing a node of its own keeps being walked.
+            let Some((nodes, entries)) = beyond else {
+                continue;
+            };
+            let mut added = Added {
+                nodes,
+                ..Added::default()
+            };
+            for (_, raw) in entries {
+                let entry = Entry::decode(&raw).map_err(Error::Malformed)?;
+                added.blobs.push(entry.blob);
+                added.chunks.extend(entry.chunks);
+            }
+            writes.push((added_key(c), Write::Bytes(added.encode())));
+        }
+        if !writes.is_empty() {
+            io.cas(Cas {
+                expect: vec![],
+                writes,
+                removes: vec![],
+            })
+            .await?;
+        }
+    }
     Ok(())
 }
 
