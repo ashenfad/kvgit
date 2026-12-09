@@ -110,14 +110,14 @@ dependencies = [
 
 [[package]]
 name = "kvgit-core"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "sha2",
 ]
 
 [[package]]
 name = "kvgit-py"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "kvgit-core",
  "pyo3",
@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "kvgit-wasm"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "js-sys",
  "kvgit-core",
