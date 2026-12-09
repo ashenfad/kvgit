@@ -1,5 +1,6 @@
 // Run: (cd ts && pnpm build) && KVGIT_OLD=<dist> node bench/gc/difftest.mjs [runs]
 // MUTATE=1 truncates every list instead, to check the test catches it.
+// PIECES=n has the new GC remove n keys a piece.
 //
 // Differential test: random histories written by the new kvgit (with
 // added lists), swept by today's GC (kvgit 0.5.0) and by the new GC on
@@ -169,7 +170,7 @@ for (let seed = 1; seed <= runs; seed++) {
         const ra = await OLD.Repo.open(a, { codec: 'bytes', now })
         const rb = await NEW.Repo.open(b, { codec: 'bytes', now })
         const removedA = await ra.gc({ minAge, deep })
-        const removedB = await rb.gc({ minAge, deep })
+        const removedB = await rb.gc({ minAge, deep, pieceKeys: process.env.PIECES ? Number(process.env.PIECES) : undefined })
         const ka = await keyset(a, true)
         const kb = await keyset(b, true)
         const onlyA = [...ka].filter((k) => !kb.has(k))

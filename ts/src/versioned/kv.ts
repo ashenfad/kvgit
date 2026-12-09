@@ -226,6 +226,10 @@ export interface GcOptions {
   /** Seconds this sweep's lease stays live: what it costs writers, at
    *  most, if it dies holding it. */
   leaseTtl?: number
+  /** Keys each piece of the removal takes; by default pieces are sized
+   *  by how fast the store removes. The lease is given up between
+   *  pieces, so writers wait out one piece at most. */
+  pieceKeys?: number
   now?: () => number
 }
 
@@ -253,6 +257,7 @@ export async function gcStore(store: KVStore, opts: GcOptions = {}): Promise<num
     deep: opts.deep ?? false,
     wait: opts.wait ?? true,
     lease_ttl: opts.leaseTtl ?? GC_LEASE_TTL,
+    piece_keys: opts.pieceKeys ?? null,
   }
   return (await callCore('gc', args, { store, now: opts.now ?? wallClock })) as number
 }

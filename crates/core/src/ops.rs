@@ -98,7 +98,7 @@ pub type Op = Machine<Done<Out>>;
 ///   `"applied"`, or `"present"` for one already in the store.
 /// - `check_version {stamp}`: refuse a store of another storage layout;
 ///   with `stamp`, stamp a fresh one. Null.
-/// - `gc {min_age, deep, wait, lease_ttl}`: the number of commits swept,
+/// - `gc {min_age, deep, wait, lease_ttl, piece_keys?}`: the number of commits swept,
 ///   after the same check, which stamps nothing.
 /// - `reset_branch {name, target}`: whether the branch moved; false when
 ///   `target` isn't in the store.
@@ -766,6 +766,10 @@ async fn run(io: &Io, name: &str, args: &Value, notes: &mut Notes) -> Result<Val
                 deep: flag(args, "deep")?,
                 wait: flag(args, "wait")?,
                 lease_ttl: seconds(args, "lease_ttl")?,
+                piece_keys: match args.get("piece_keys") {
+                    None => None,
+                    Some(_) => number(args, "piece_keys")?.map(|n| n.max(1) as usize),
+                },
             };
             Value::Int(gc::gc(io, keyset::shape(), &sweep, notes).await? as i64)
         }

@@ -27,11 +27,11 @@ use crate::layout::{
     IN_FLIGHT_PREFIX, PARENT_COMMIT_PREFIX, added_key, commit_root, commit_time, info_key,
     parent_commit, parent_gens,
 };
-use crate::lease::{lease_expiry, released, wait_for_gc};
+use crate::lease::{GC_WAIT_POLL, lease_expiry, released, wait_for_gc};
 use crate::machine::{Cas, Io, Write};
 use crate::store::{dumps, loads_str, safe_loads};
 use crate::tree::{Shape, walk_many};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Where chunks live: content a value refers to beside its blob.
 pub const CHUNK_PREFIX: &str = "kvgit:chunk:";
@@ -49,6 +49,27 @@ pub struct Gc {
     /// dies holding it costs writers, at most. A running sweep renews it
     /// once less than half is left.
     pub lease_ttl: f64,
+    /// Keys each piece of the removal takes, fixed; `None` sizes pieces
+    /// by how fast the store removes.
+    pub piece_keys: Option<usize>,
+}
+
+/// Keys the first piece removes, before the store's pace is known.
+const FIRST_PIECE: usize = 512;
+const MIN_PIECE: usize = 128;
+const MAX_PIECE: usize = 16_384;
+/// Seconds a piece aims to hold the lease while it removes.
+const PIECE_TARGET: f64 = 0.1;
+/// Seconds writers get between pieces, at least: two of their polls.
+const PIECE_GAP: f64 = 2.0 * GC_WAIT_POLL;
+
+/// A piece's size from the last one's pace: what removes in about
+/// [`PIECE_TARGET`].
+fn next_piece(keys: usize, took: f64) -> usize {
+    if took <= 0.0 {
+        return MAX_PIECE;
+    }
+    ((keys as f64 / took * PIECE_TARGET) as usize).clamp(MIN_PIECE, MAX_PIECE)
 }
 
 /// The lease a running sweep holds: the record it last wrote, and when
@@ -58,6 +79,8 @@ struct Held {
     owner: Value,
     expires: f64,
     ttl: f64,
+    /// Whether the sweep still holds it: false once released.
+    live: bool,
 }
 
 impl Held {
@@ -89,9 +112,11 @@ impl Held {
     }
 }
 
-/// A sweep whose lease was taken from it, having removed nothing.
+/// A sweep whose lease was taken from it, which removes nothing more.
 fn lost() -> Error {
-    Error::GcBusy("The sweep's GC lease lapsed and was taken from it; it removed nothing".into())
+    Error::GcBusy(
+        "The sweep's GC lease lapsed and was taken from it; it removed nothing more".into(),
+    )
 }
 
 /// Run a sweep under the lease, and return how many commits it removed.
@@ -109,9 +134,9 @@ pub async fn gc(io: &Io, shape: Shape, args: &Gc, notes: &mut Notes) -> Result<u
     // A sweep reads every live node once; leaving them in the content
     // cache would only push out what commits and reads use.
     io.pass_cache(true);
-    let swept = sweep(io, shape, args.min_age, args.deep, &mut held, notes).await;
+    let swept = sweep(io, shape, args, &mut held, notes).await;
     io.pass_cache(false);
-    let given_up = release(io, &held, notes).await;
+    let given_up = release(io, &mut held, notes).await;
     let removed = swept?;
     given_up?;
     Ok(removed)
@@ -160,6 +185,7 @@ async fn acquire(io: &Io, ttl: f64) -> Result<Held, Error> {
         owner,
         expires,
         ttl,
+        live: true,
     })
 }
 
@@ -168,7 +194,11 @@ async fn acquire(io: &Io, ttl: f64) -> Result<Held, Error> {
 /// that read the lease before this sweep began can never match it
 /// again. A lease that is no longer ours was released by a writer or
 /// taken by another sweep, and must not be cleared.
-async fn release(io: &Io, held: &Held, notes: &mut Notes) -> Result<(), Error> {
+async fn release(io: &Io, held: &mut Held, notes: &mut Notes) -> Result<(), Error> {
+    if !held.live {
+        return Ok(());
+    }
+    held.live = false;
     let overrun = io.wall() - held.expires;
     if overrun > 0.0 {
         notes.push(Note::LeaseOverrun {
@@ -220,6 +250,17 @@ impl Marks {
         Ok(())
     }
 
+    /// Whether a content key is one the marks hold.
+    fn holds(&self, key: &str, shape: &Shape) -> bool {
+        if let Some(node) = key.strip_prefix(shape.prefix.as_str()) {
+            return self.nodes.contains(node);
+        }
+        if let Some(chunk) = key.strip_prefix(CHUNK_PREFIX) {
+            return self.chunks.contains(chunk);
+        }
+        self.blobs.contains(key)
+    }
+
     /// Mark what a commit's added list names; false, marking nothing,
     /// for a list that doesn't read as one, whose commit is walked.
     fn list(&mut self, raw: &[u8]) -> bool {
@@ -238,12 +279,11 @@ impl Marks {
 async fn sweep(
     io: &Io,
     shape: Shape,
-    min_age: f64,
-    deep: bool,
+    args: &Gc,
     lease: &mut Held,
     notes: &mut Notes,
 ) -> Result<u64, Error> {
-    let cutoff = io.now().await? - min_age;
+    let cutoff = io.now().await? - args.min_age;
     let mut marks = Marks::default();
 
     // In-flight markers first, heads second. Publishing a commit moves
@@ -291,11 +331,20 @@ async fn sweep(
         .map(|k| k[COMMIT_ROOT_PREFIX.len()..].to_string())
         .filter(|c| !c.is_empty())
         .collect();
-    let known: HashSet<String> = commits.iter().cloned().collect();
+    let mut known: HashSet<String> = commits.iter().cloned().collect();
+    let mut rootless: BTreeSet<String> = BTreeSet::new();
     let mut parents: HashMap<String, Vec<String>> = HashMap::with_capacity(commits.len());
     {
         lease.keep(io).await?;
         let mut found = io.items(PARENT_COMMIT_PREFIX).await?;
+        // A commit with records but no root lost it to a sweep that
+        // stopped part way; its records go now.
+        rootless.extend(
+            found
+                .keys()
+                .map(|k| k[PARENT_COMMIT_PREFIX.len()..].to_string())
+                .filter(|c| !c.is_empty() && !known.contains(c)),
+        );
         // A host's range read is trusted to save reads, never to decide
         // what is live: a record it left out is read by key.
         let missed: Vec<String> = commits
@@ -427,14 +476,13 @@ async fn sweep(
     // the mark phase saw every live commit, so unmarked is what makes a
     // key safe to take. A damaged orphan must not stall the sweep: its
     // content is left for a deep sweep, and its records still go.
-    let mut removals: BTreeSet<String> = stale.into_iter().collect();
     let roots: Vec<String> = orphans
         .iter()
         .filter_map(|(_, r)| r.clone())
         .filter(|r| r != EMPTY_HASH.as_str())
         .collect();
     lease.keep(io).await?;
-    let content = match orphan_content(io, &shape, roots.clone(), &marks).await {
+    let mut content = match orphan_content(io, &shape, roots.clone(), &marks).await {
         Ok(content) => content,
         Err(Error::Host) => return Err(Error::Host),
         Err(_) => {
@@ -449,63 +497,313 @@ async fn sweep(
             content
         }
     };
-    removals.extend(content);
-    for (c, _) in &orphans {
-        removals.extend([
-            commit_root(c),
-            parent_commit(c),
-            parent_gens(c),
-            commit_time(c),
-            info_key(c),
-            added_key(c),
-        ]);
-    }
-    // A list outlives its commit when a sweep that doesn't know lists
-    // took the commit; it is still true of that commit, but nothing
-    // needs it.
+    // A commit whose root is gone, and whose list outlived it: a sweep
+    // that doesn't know lists took the commit and its content, or one
+    // that stopped part way took the root alone. What the list names
+    // that nothing live holds goes, in case it is the second.
     for c in &listed {
-        if !known.contains(c) {
-            removals.insert(added_key(c));
+        if known.contains(c) {
+            continue;
+        }
+        rootless.insert(c.clone());
+        if let Some(added) = lists.get(&added_key(c)).and_then(|r| Added::decode(r)) {
+            content.extend(
+                added
+                    .nodes
+                    .into_iter()
+                    .map(|n| format!("{}{n}", shape.prefix))
+                    .chain(added.blobs)
+                    .chain(
+                        added
+                            .chunks
+                            .into_iter()
+                            .map(|c| format!("{CHUNK_PREFIX}{c}")),
+                    )
+                    .filter(|k| !marks.holds(k, &shape)),
+            );
         }
     }
 
-    if deep {
+    if args.deep {
         lease.keep(io).await?;
         // What no orphan's tree points at: a crash's leftovers, an
         // interrupted write, a damaged orphan's content.
         for key in io.scan(&shape.prefix).await? {
             let node = &key[shape.prefix.len()..];
             if !node.is_empty() && !marks.nodes.contains(node) {
-                removals.insert(key);
+                content.insert(key);
             }
         }
         for key in io.scan(CHUNK_PREFIX).await? {
             let chunk = &key[CHUNK_PREFIX.len()..];
             if !chunk.is_empty() && !marks.chunks.contains(chunk) {
-                removals.insert(key);
+                content.insert(key);
             }
         }
         for key in io.scan(BLOB_PREFIX).await? {
             if !marks.blobs.contains(&key) {
-                removals.insert(key);
+                content.insert(key);
             }
         }
     }
 
-    if !removals.is_empty() {
+    let mut removal = Removal {
+        markers: stale,
+        orphans: orphans.into_iter().collect(),
+        content,
+        rootless,
+        removed: 0,
+    };
+    let mut seen = Seen {
+        marks,
+        known: &mut known,
+        parents: &mut parents,
+    };
+    remove(
+        io,
+        &shape,
+        &mut removal,
+        &mut seen,
+        lease,
+        notes,
+        args.piece_keys,
+    )
+    .await?;
+    Ok(removal.removed)
+}
+
+/// What a sweep removes, and in what order. Orphans' roots go first:
+/// once a commit's root is gone nothing can name it, so nothing written
+/// later can come to hold what it held. Content follows, then the rest
+/// of each commit's records, its list last of all with them. A sweep
+/// that stops part way leaves commits whose lists outlived their roots,
+/// and the next sweep takes what those lists name.
+struct Removal {
+    /// Stale in-flight markers.
+    markers: Vec<String>,
+    /// Orphans whose roots are still there, each with its tree's root.
+    orphans: BTreeMap<String, Option<String>>,
+    /// Keys of blobs, tree nodes and chunks.
+    content: BTreeSet<String>,
+    /// Commits whose roots are gone, whose other records are to go.
+    rootless: BTreeSet<String>,
+    /// Orphans whose roots went.
+    removed: u64,
+}
+
+impl Removal {
+    fn is_empty(&self) -> bool {
+        self.markers.is_empty()
+            && self.orphans.is_empty()
+            && self.content.is_empty()
+            && self.rootless.is_empty()
+    }
+
+    /// Up to `size` keys to remove next, in order, a commit's records
+    /// never split between two pieces.
+    fn take(&mut self, size: usize, known: &mut HashSet<String>) -> Vec<String> {
+        let mut keys = Vec::new();
+        while keys.len() < size
+            && let Some(marker) = self.markers.pop()
+        {
+            keys.push(marker);
+        }
+        while keys.len() < size
+            && let Some((c, _)) = self.orphans.pop_first()
+        {
+            keys.push(commit_root(&c));
+            // Gone from what the sweep knows, so a commit written again
+            // under the same hash reads as new.
+            known.remove(&c);
+            self.rootless.insert(c);
+            self.removed += 1;
+        }
+        if !self.orphans.is_empty() {
+            return keys;
+        }
+        while keys.len() < size
+            && let Some(key) = self.content.pop_first()
+        {
+            keys.push(key);
+        }
+        if !self.content.is_empty() {
+            return keys;
+        }
+        while keys.len() < size
+            && let Some(c) = self.rootless.pop_first()
+        {
+            keys.extend([
+                parent_commit(&c),
+                parent_gens(&c),
+                commit_time(&c),
+                info_key(&c),
+                added_key(&c),
+            ]);
+        }
+        keys
+    }
+}
+
+/// What the sweep has seen live, and of history.
+struct Seen<'a> {
+    marks: Marks,
+    known: &'a mut HashSet<String>,
+    parents: &'a mut HashMap<String, Vec<String>>,
+}
+
+/// Remove in pieces, each under the lease, which is given up between
+/// them so writers can land. Before each piece after the first, what
+/// was written meanwhile is checked: an orphan a head, marker or new
+/// commit now reaches is live again, and content a new commit holds
+/// stays. A piece that can't take the lease back, another sweep having
+/// it, stops the removal there, for that sweep to finish.
+async fn remove(
+    io: &Io,
+    shape: &Shape,
+    removal: &mut Removal,
+    seen: &mut Seen<'_>,
+    lease: &mut Held,
+    notes: &mut Notes,
+    fixed: Option<usize>,
+) -> Result<(), Error> {
+    let mut size = fixed.unwrap_or(FIRST_PIECE);
+    let mut held_since = io.wall();
+    let mut first = true;
+    while !removal.is_empty() {
+        if !first {
+            // Writers get as long as the lease was held, so a sweep
+            // holds it half the time at most.
+            let held = io.wall() - held_since;
+            release(io, lease, notes).await?;
+            io.wait(held.max(PIECE_GAP)).await?;
+            match acquire(io, lease.ttl).await {
+                Ok(taken) => *lease = taken,
+                Err(Error::GcBusy(_)) => return Ok(()),
+                Err(e) => return Err(e),
+            }
+            held_since = io.wall();
+            recheck(io, shape, removal, seen, lease).await?;
+            if removal.is_empty() {
+                break;
+            }
+        }
+        first = false;
+        let keys = removal.take(size, seen.known);
+        if keys.is_empty() {
+            continue;
+        }
         // Only under the lease as last renewed: a writer that released
         // a lapsed lease may have written what these removals would take.
         lease.keep(io).await?;
+        let started = io.wall();
+        let count = keys.len();
         let cas = Cas {
             expect: vec![(GC_LEASE_KEY.to_string(), Some(lease.record.clone()))],
             writes: vec![],
-            removes: removals.into_iter().collect(),
+            removes: keys,
         };
         if !io.cas(cas).await? {
             return Err(lost());
         }
+        if fixed.is_none() {
+            size = next_piece(count, io.wall() - started);
+        }
     }
-    Ok(orphans.len() as u64)
+    Ok(())
+}
+
+/// What was written while the lease was given up, against what is left
+/// to remove. In-flight markers first, heads second, as in the mark
+/// phase. Every commit written meanwhile is live; so is any orphan that
+/// a head, a marker or one of those commits reaches, which only comes
+/// about while its root is still there, before any content has gone.
+async fn recheck(
+    io: &Io,
+    shape: &Shape,
+    removal: &mut Removal,
+    seen: &mut Seen<'_>,
+    lease: &mut Held,
+) -> Result<(), Error> {
+    let marker_keys = io.scan(IN_FLIGHT_PREFIX).await?;
+    let markers = io.get(marker_keys.clone()).await?;
+    let wall = io.wall();
+    let mut tips = Vec::new();
+    let mut fresh_markers = HashSet::new();
+    for key in marker_keys {
+        let live = match markers.get(&key).and_then(|raw| safe_loads(raw)) {
+            Some(Value::Int(n)) => n as f64 > wall,
+            Some(Value::Float(x)) => x > wall,
+            _ => false,
+        };
+        if live {
+            tips.push(key[IN_FLIGHT_PREFIX.len()..].to_string());
+            fresh_markers.insert(key);
+        }
+    }
+    // A marker written again since it was found stale protects again.
+    removal.markers.retain(|k| !fresh_markers.contains(k));
+    let head_keys = io.scan(BRANCH_HEAD_PREFIX).await?;
+    let heads = io.get(head_keys).await?;
+    tips.extend(heads.values().filter_map(|raw| loads_str(raw)));
+
+    lease.keep(io).await?;
+    let fresh: Vec<String> = io
+        .scan(COMMIT_ROOT_PREFIX)
+        .await?
+        .into_iter()
+        .map(|k| k[COMMIT_ROOT_PREFIX.len()..].to_string())
+        .filter(|c| !c.is_empty() && !seen.known.contains(c))
+        .collect();
+    let mut walk = Vec::new();
+    if !fresh.is_empty() {
+        let found = io
+            .get(
+                fresh
+                    .iter()
+                    .flat_map(|c| [commit_root(c), parent_commit(c), added_key(c)])
+                    .collect(),
+            )
+            .await?;
+        for c in &fresh {
+            let record = found.get(&parent_commit(c)).map(Vec::as_slice);
+            seen.parents.insert(c.clone(), decode_parents(record)?);
+            seen.known.insert(c.clone());
+            // Written again: its records stay.
+            removal.rootless.remove(c);
+            let listed = found
+                .get(&added_key(c))
+                .is_some_and(|raw| seen.marks.list(raw));
+            if !listed && let Some(root) = found.get(&commit_root(c)).and_then(|r| loads_str(r)) {
+                walk.push(root);
+            }
+        }
+        tips.extend(fresh.iter().cloned());
+    }
+
+    // Walk back from every tip to what was live already, bringing back
+    // the orphans on the way, whose trees are then walked like those of
+    // new commits without lists.
+    let mut stack = tips;
+    let mut visited = HashSet::new();
+    while let Some(c) = stack.pop() {
+        if !visited.insert(c.clone()) {
+            continue;
+        }
+        if let Some(root) = removal.orphans.remove(&c) {
+            seen.marks.commits.insert(c.clone());
+            walk.extend(root);
+        } else if seen.marks.commits.contains(&c) {
+            // Live from the start, and so is all it descends from.
+            continue;
+        }
+        if let Some(ps) = seen.parents.get(&c) {
+            stack.extend(ps.iter().cloned());
+        }
+    }
+    seen.marks.commits.extend(fresh);
+    seen.marks.trees(io, shape, walk, lease).await?;
+    removal.content.retain(|k| !seen.marks.holds(k, shape));
+    Ok(())
 }
 
 /// The keys of what the trees at `roots` hold that nothing live does.
