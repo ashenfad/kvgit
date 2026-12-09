@@ -255,13 +255,19 @@ async fn release(io: &Io, held: &mut Held, notes: &mut Notes) -> Result<(), Erro
 struct Marks {
     commits: HashSet<String>,
     blobs: HashSet<String>,
+    /// Every node marked live, from a list or a walk.
     nodes: HashSet<String>,
+    /// The nodes a walk went through, all beneath them marked too. A
+    /// node a list names is live, but what lies beneath it may be
+    /// marked only by the lists of commits before, and a commit with
+    /// none is walked: so a walk passes over walked nodes alone.
+    walked: HashSet<String>,
     chunks: HashSet<String>,
 }
 
 impl Marks {
     /// Mark the content of the trees at `roots`, skipping subtrees
-    /// already marked.
+    /// already walked.
     async fn trees(
         &mut self,
         io: &Io,
@@ -272,15 +278,16 @@ impl Marks {
         if let Some(lease) = lease {
             lease.keep(io).await?;
         }
-        let nodes = &self.nodes;
+        let walked = &self.walked;
         let (items, visited) =
-            walk_many(io.clone(), shape.clone(), roots, |h| nodes.contains(h)).await?;
+            walk_many(io.clone(), shape.clone(), roots, |h| walked.contains(h)).await?;
         for (_, raw) in items {
             let entry = Entry::decode(&raw).map_err(Error::Malformed)?;
             self.chunks.extend(entry.chunks.iter().cloned());
             self.blobs.insert(entry.blob);
         }
-        self.nodes.extend(visited);
+        self.nodes.extend(visited.iter().cloned());
+        self.walked.extend(visited);
         Ok(())
     }
 
@@ -386,9 +393,14 @@ async fn sweep(
         if !missed.is_empty() {
             found.extend(io.get(missed).await?);
         }
+        // A record that doesn't read is an error only for a commit the
+        // sweep reaches, which reads it again by key: an orphan's damage
+        // mustn't keep the sweep from removing it.
         for c in &commits {
             let record = found.get(&parent_commit(c)).map(Vec::as_slice);
-            parents.insert(c.clone(), decode_parents(record)?);
+            if let Ok(ps) = decode_parents(record) {
+                parents.insert(c.clone(), ps);
+            }
         }
     }
 
@@ -442,9 +454,10 @@ async fn sweep(
     }
 
     // What live commits hold: each one's added list, and for a commit
-    // without one, its tree, walked past what the lists marked. Since a
-    // commit's tree is its list and the tree of a parent, and every
-    // parent of a live commit is live, the two together mark it all.
+    // without one, its tree, walked past what other walks went through.
+    // Since a commit's tree is its list and the tree of a parent, and
+    // every parent of a live commit is live, the two together mark it
+    // all.
     let lists = io.items(ADDED_PREFIX).await?;
     let listed: HashSet<String> = lists
         .keys()
@@ -833,9 +846,18 @@ async fn recheck(
             // Live from the start, and so is all it descends from.
             continue;
         }
-        if let Some(ps) = seen.parents.get(&c) {
-            stack.extend(ps.iter().cloned());
-        }
+        // A record that didn't read in bulk is read again now the commit
+        // is reached, and is an error if it still doesn't.
+        let ps = match seen.parents.get(&c) {
+            Some(ps) => ps.clone(),
+            None => {
+                let raw = io.get_one(&parent_commit(&c)).await?;
+                let ps = decode_parents(raw.as_deref())?;
+                seen.parents.insert(c.clone(), ps.clone());
+                ps
+            }
+        };
+        stack.extend(ps);
     }
     seen.marks.commits.extend(fresh);
     seen.marks.trees(io, shape, walk, Some(lease)).await?;

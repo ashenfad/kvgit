@@ -567,3 +567,68 @@ fn a_commit_missing_a_node_of_its_own_gets_no_list() {
     // the child added, which is safe.
     assert!(store.data.contains_key(&added_key(&after)));
 }
+
+/// `main` at C over A, a commit older kvgit wrote (no list) holding
+/// `x=a, y=b`, through B, which set `x=c`, and C, which set it back:
+/// C's tree is A's, so C's list names A's root, while `b` is in no
+/// list at all. The new commits hold `b` only through A's walk.
+fn back_to_an_older_tree() -> (Store, String, String) {
+    let mut store = Store::new();
+    let a = store.commit(&[("x", "a"), ("y", "b")]);
+    store.data.remove(&added_key(&a));
+    store.commit(&[("x", "c")]);
+    let c = store.commit(&[("x", "a")]);
+    assert_eq!(store.data[&commit_root(&a)], store.data[&commit_root(&c)]);
+    (store, a, c)
+}
+
+#[test]
+fn a_deep_sweep_keeps_what_an_unlisted_commit_holds_under_a_listed_node() {
+    let (mut store, _, c) = back_to_an_older_tree();
+    let deep = Value::Object(vec![
+        ("min_age".to_string(), Value::Int(0)),
+        ("deep".to_string(), Value::Bool(true)),
+        ("wait".to_string(), Value::Bool(true)),
+        ("lease_ttl".to_string(), Value::Float(30.0)),
+    ]);
+    store
+        .run(ops::call("gc", deep).unwrap(), |_, _| {})
+        .unwrap();
+    assert_eq!(store.read_all(&c)["y"], "b");
+}
+
+#[test]
+fn an_orphan_listing_what_an_unlisted_commit_holds_under_a_listed_node_takes_none_of_it() {
+    let (mut store, _, c) = back_to_an_older_tree();
+    // An orphan that wrote `y=b` again lists `b` as its own.
+    store.commit(&[("y", "b"), ("z", "orphan")]);
+    store.set_head("main", &c);
+    store.clock += 10.0;
+    assert_eq!(store.run(sweep(None), |_, _| {}), Ok(Value::Int(1)));
+    assert_eq!(store.read_all(&c)["y"], "b");
+}
+
+#[test]
+fn an_orphan_whose_parents_dont_read_is_removed_all_the_same() {
+    let (mut store, orphans) = with_orphans(&[&[("o", "orphaned")]]);
+    store
+        .data
+        .insert(parent_commit(&orphans[0]), b"not a record".to_vec());
+    assert_eq!(store.run(sweep(None), |_, _| {}), Ok(Value::Int(1)));
+    assert!(!store.data.contains_key(&commit_root(&orphans[0])));
+}
+
+#[test]
+fn a_live_commit_whose_parents_dont_read_stops_the_sweep() {
+    let (mut store, _) = with_orphans(&[&[("o", "orphaned")]]);
+    let head = store.head("main");
+    store
+        .data
+        .insert(parent_commit(&head), b"not a record".to_vec());
+    let before = store.keys();
+    assert!(matches!(
+        store.run(sweep(None), |_, _| {}),
+        Err(Error::Malformed(_))
+    ));
+    assert_eq!(store.keys(), before);
+}
