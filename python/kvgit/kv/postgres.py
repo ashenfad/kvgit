@@ -93,10 +93,12 @@ class Postgres(KVStore):
 
     def _fetch(self, text: str, params: tuple = ()) -> list[tuple]:
         with self._pool.connection() as conn:
-            return conn.execute(self._q(text), params).fetchall()
+            return conn.execute(self._q(text), params, binary=True).fetchall()
 
+    # Ask for a binary bytea[] explicitly. In text format each byte is
+    # sent as two hex digits, even for a list of Python bytes objects.
     _UPSERT = (
-        "INSERT INTO {t} (k, v) SELECT * FROM unnest(%s::text[], %s::bytea[]) "
+        "INSERT INTO {t} (k, v) SELECT * FROM unnest(%s::text[], %b::bytea[]) "
         "ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v"
     )
 

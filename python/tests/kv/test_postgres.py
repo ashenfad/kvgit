@@ -51,6 +51,15 @@ class TestBasic:
         store.set("ключ/🔑", b"\x00\xff\x00")
         assert store.get("ключ/🔑") == b"\x00\xff\x00"
 
+    def test_bulk_binary_values(self, store):
+        data = bytes(range(256)) * 256
+        values = {"ключ/🔑": data, "empty": b"", "literal": b"\\x00ff"}
+        store.set_many(values)
+        assert store.get_many(*values) == values
+        assert store.cas_many({"empty": b""}, {"empty": data, "ключ/🔑": b""})
+        assert store.get("empty") == data
+        assert dict(store.items()) == {**values, "empty": data, "ключ/🔑": b""}
+
     def test_bulk(self, store):
         store.set_many({"a": b"1", "b": b"2"}, c=b"3")
         assert store.get_many("a", "c", "missing") == {"a": b"1", "c": b"3"}
