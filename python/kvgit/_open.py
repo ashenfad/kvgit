@@ -33,6 +33,7 @@ def open(
     *,
     path: str | None = None,
     branch: str = "main",
+    key_index: bool = False,
     codec: CodecSpec = "pickle",
     cache_bytes: int = DEFAULT_CACHE_BYTES,
     value_cache_bytes: int = DEFAULT_VALUE_CACHE_BYTES,
@@ -52,6 +53,7 @@ def open(
             directory ``path``).
         path: The directory, for ``kind="disk"``.
         branch: The branch to check out (default ``"main"``).
+        key_index: Persist ordered key pages on prefix queries. See :class:`Repo`.
         codec: How values are stored; see :class:`Repo`.
         cache_bytes: Memory for what the store never changes; see
             :class:`Repo`.
@@ -62,6 +64,7 @@ def open(
     repo = Repo(
         backend,
         codec=codec,
+        key_index=key_index,
         cache_bytes=cache_bytes,
         value_cache_bytes=value_cache_bytes,
     )

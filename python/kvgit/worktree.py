@@ -6,6 +6,7 @@ from collections.abc import Iterator, MutableMapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from . import _prefix
 from ._engine import Engine
 from ._store import ROOT_COMMIT
 from ._types import MergeChoice, MergeResult, PostCheck
@@ -145,6 +146,15 @@ class Worktree(MutableMapping[str, Any]):
         seen = {key for key in self._engine.keys() if key not in self._removals}
         seen.update(self._updates.keys())
         return seen
+
+    def keys_with_prefix(self, *prefixes: str) -> list[str]:
+        """Sorted visible keys matching any prefix, including pending edits."""
+        found = _prefix.select(self._repo, self.head, prefixes, self._engine.keys)
+        if not self._updates and not self._removals:
+            return found
+        visible = set(found).difference(self._removals)
+        visible.update(k for k in self._updates if k.startswith(prefixes))
+        return sorted(visible)
 
     def __contains__(self, key: object) -> bool:
         if not isinstance(key, str) or key in self._removals:

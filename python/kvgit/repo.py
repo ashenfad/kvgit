@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
-from . import _core, _store as _kv
+from . import _core, _prefix, _store as _kv
 from ._codec import Codec, CodecSpec
 from ._drive import drive
 from ._engine import Engine, _lowered
@@ -77,6 +77,8 @@ class Repo:
             default; ``0`` holds none). A value costing more than a
             quarter of it is never held; see
             :class:`~kvgit.cache.ValueCache`.
+        key_index: Opt in to persistent ordered key pages. Prefix reads
+            can write disposable records to the backend.
         now: The clock commit and tag times are read from, and a sweep's
             ``min_age`` is measured by: seconds since the epoch, as a
             float (``time.time`` by default). GC leases always expire by
@@ -98,6 +100,7 @@ class Repo:
         recover_from_corrupt_head: CorruptHeadRecoverer | None = None,
         cache_bytes: int = DEFAULT_CACHE_BYTES,
         value_cache_bytes: int = DEFAULT_VALUE_CACHE_BYTES,
+        key_index: bool = False,
         now: Clock | None = None,
     ) -> None:
         _kv._check_storage_version(backend)
@@ -107,6 +110,7 @@ class Repo:
             )
         self._value_cache_bytes = value_cache_bytes
         self._backend = backend
+        self.key_index = key_index
         # 0 turns the cache off; anything else is a budget, and
         # ContentCache refuses one that is negative.
         self.cache: ContentCache | None = (
@@ -150,6 +154,10 @@ class Repo:
         sweep.
         """
         return self._backend
+
+    def clear_key_index(self) -> None:
+        """Remove all disposable ordered key pages from this backend."""
+        _prefix.clear(self._backend)
 
     def close(self) -> None:
         """Close the backend, if it has anything to close."""
@@ -539,6 +547,12 @@ class Snapshot(Mapping[str, Any]):
         decode = self._repo._codec.decode
         return {key: decode(raw) for key, raw in self._raw_many(keys).items()}
 
+    def keys_with_prefix(self, *prefixes: str) -> list[str]:
+        """Sorted keys matching any prefix, pinned to this snapshot."""
+        return _prefix.select(
+            self._repo, self.commit, prefixes, lambda: self._on_tree("wt_keys")
+        )
+
     def __iter__(self) -> Iterator[str]:
         return iter(self._on_tree("wt_keys"))
 
@@ -574,6 +588,9 @@ class RawSnapshot(Mapping[str, bytes]):
     def get_many(self, *keys: str) -> dict[str, bytes]:
         """The stored bytes of the given keys that exist here."""
         return self._snapshot._raw_many(keys)
+
+    def keys_with_prefix(self, *prefixes: str) -> list[str]:
+        return self._snapshot.keys_with_prefix(*prefixes)
 
     def __iter__(self) -> Iterator[str]:
         return iter(self._snapshot)

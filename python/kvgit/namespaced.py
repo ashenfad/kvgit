@@ -67,6 +67,17 @@ class Namespaced(MutableMapping[str, Any]):
                     result.add(remainder)
         return result
 
+    def keys_with_prefix(self, *prefixes: str) -> list[str]:
+        """Select direct children, preserving the namespace boundary of keys()."""
+        select = getattr(self._store, "keys_with_prefix", None)
+        if not callable(select):
+            return sorted(k for k in self.keys() if k.startswith(prefixes))
+        start = len(self.namespace) + 1
+        matches = select(*(self._prefixed(p) for p in prefixes))
+        return sorted(
+            k[start:] for k in matches if len(k) > start and "/" not in k[start:]
+        )
+
     def descendant_keys(self) -> Iterable[str]:
         """All keys under this namespace, including nested."""
         prefix = f"{self.namespace}/"
