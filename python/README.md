@@ -12,7 +12,7 @@ Git-style versioning for your data. Commits, branches, and merges -- backed by a
 | **Pluggable backends** | In-memory, disk (SQLite), PostgreSQL, or bring your own `KVStore` -- any store with an atomic conditional batch |
 | **Concurrent GC** | Garbage collection runs beside live writers, from any process sharing the store |
 | **Content-addressed storage** | Equal values are stored once across keys, commits, and branches |
-| **Chunked codecs** | Optional dedup *inside* large numpy arrays and pandas DataFrames -- equal buffers (slices included) stored once |
+| **Chunked codecs** | Share content across versions of growing byte strings, numpy arrays and pandas DataFrames |
 
 ## Install
 
@@ -216,7 +216,25 @@ codec read back as their stored bytes under `"bytes"` and generally
 fail to decode under any other, so switching an existing store means
 rewriting its values.
 
-## Chunked codecs (numpy / pandas)
+## Chunked codecs
+
+For byte strings that grow by appending, such as logs, share completed
+chunks across commits with the built-in `AppendBytesCodec`.
+
+```python
+import kvgit
+from kvgit.codecs import AppendBytesCodec, compose
+
+s = kvgit.open(codec=compose(AppendBytesCodec()))
+s["log"] = b"record\n" * 1000
+s.commit()
+s["log"] += b"next record\n"
+s.commit()
+```
+
+This uses pickle and requires trusted writers. It reads existing pickles.
+Enable the codec on every reader before writing chunked values. Reads and
+writes still process the whole byte string. See the [codec reference](../docs/api.md#appendbytescodec).
 
 Large numpy arrays and pandas DataFrames -- and any sliced views of them -- can be stored once and shared across keys, commits, and branches:
 

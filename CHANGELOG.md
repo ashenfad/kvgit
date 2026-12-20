@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Python's opt-in `compose(AppendBytesCodec())` lets growing byte strings share completed chunks across commits. It can read existing pickles. Every reader of a chunked value needs the codec.
+
 ### Changed
 - Python's `Postgres` store prefers LZ4 compression for new tables when the server supports it. Existing tables keep their settings. Pass `compression="default"` to follow the server default, or select `"lz4"` or `"pglz"` explicitly.
 - Python's `Disk` and `Postgres` stores reuse immutable chunks already present when committing chunked values. PostgreSQL sends only missing chunk bodies to the server. Existing tables, codecs and custom backends need no changes.

@@ -20,6 +20,7 @@ repository detects the extended arity automatically.
 
 from __future__ import annotations
 
+from .append import AppendBytesCodec
 from .base import ChunkReader, ChunkSink, Codec
 from .pickler import (
     ChunkingPickler,
@@ -96,6 +97,7 @@ def _resolve_named(name: str):
 
 
 __all__ = [
+    "AppendBytesCodec",
     "ChunkReader",
     "ChunkSink",
     "ChunkingPickler",

@@ -698,9 +698,9 @@ Raised by `gc(wait=False)` when another sweep holds an unexpired lease on the st
 
 ## Chunked codecs
 
-`kvgit.codecs` is an opt-in layer that externalizes large sub-values (numpy buffers, pandas DataFrames, ...) as content-addressed chunks. Equal buffers are stored once across keys, commits, and branches. `codec="scientific"` enables the numpy / pandas codec; pass a `compose(...)` pair as the codec to tune or extend it.
+`kvgit.codecs` is an opt-in layer that externalizes large sub-values (byte strings, numpy buffers, pandas DataFrames, ...) as content-addressed chunks. Equal chunks are stored once across keys, commits, and branches. Pass a `compose(...)` pair to choose codecs. The `"scientific"` preset enables the numpy / pandas codec.
 
-Install with `pip install kvgit[numpy]` or `kvgit[scientific]`.
+The bytes example below needs only kvgit. For numpy or pandas, install `kvgit[numpy]` or `kvgit[scientific]`.
 
 ### `compose(*codecs) -> (encoder, decoder)`
 
@@ -714,6 +714,35 @@ repo = Repo(backend, codec=compose(NumpyCodec()))
 ```
 
 Order matters when codecs claim overlapping types. Put the more specific codec first.
+
+### `AppendBytesCodec()`
+
+```python
+from kvgit.codecs import AppendBytesCodec, compose
+
+repo = Repo(backend, codec=compose(AppendBytesCodec()))
+```
+
+Use this for growing logs or other byte strings whose earlier bytes tend
+to stay in place. The codec claims plain `bytes` of at least 1 KiB wherever
+pickle encounters them, including inside containers. It leaves smaller
+values inline. It uses pickle, so only use it with trusted writers.
+The raw `codec="bytes"` format is separate and unchanged.
+
+The codec takes complete 256 KiB blocks, then splits the remainder into
+descending powers of two down to 1 KiB. For example, a 21 KiB remainder
+plus 256 bytes yields 16, 4 and 1 KiB chunks and 256 inline bytes.
+Appending another 256 bytes changes just the inline suffix. When the suffix
+reaches 1 KiB it joins the chunks, combining adjacent equal-sized pieces up
+to 256 KiB. The `append-bytes-v1` token holds the total length, ordered
+chunk references and inline suffix. The split depends only on the final
+bytes, so a single write and a sequence of appends produce the same chunks.
+
+Each write still hashes the complete value. Each read reconstructs it in
+memory. Insertions near the start can shift all later blocks and reduce
+sharing. Ordinary pickles remain readable. Every process reading a value
+written with this codec needs `AppendBytesCodec` registered, including when
+reading historical snapshots.
 
 ### `scientific() -> (encoder, decoder)`
 
