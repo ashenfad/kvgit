@@ -2,7 +2,7 @@
 
 import inspect
 import pickle
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from ._store import CHUNK_PREFIX
@@ -59,6 +59,59 @@ class _ChunkReader:
         # Backends with async fetch could override; the in-process
         # backends have nothing useful to do here.
         return None
+
+
+# Bound additional chunk payloads held while decoding a group of values.
+# Blobs and the values returned by get_many are outside this budget.
+_PREFETCH_BYTES = 32 * 1024 * 1024
+
+
+class _BatchReader(_ChunkReader):
+    """Chunks for one group only. A codec can still request unlisted refs."""
+
+    def __init__(self, reader: _ChunkReader, refs: set[str]) -> None:
+        super().__init__(reader._kv)
+        self._requested = refs
+        self._found = reader.get_many(refs)
+
+    def get(self, ref: str) -> bytes:
+        if ref not in self._requested:
+            return super().get(ref)
+        return self._found[ref]
+
+    def get_many(self, refs):
+        found = {}
+        extra = []
+        for ref in refs:
+            if ref in self._found:
+                found[ref] = self._found[ref]
+            elif ref not in self._requested:
+                extra.append(ref)
+        if extra:
+            found.update(super().get_many(extra))
+        return found
+
+
+def _groups(blobs: dict[str, bytes], chunks: dict[str, list[str]], limit: int):
+    """Group whole values, keeping the order of the original blob read."""
+    keys: list[str] = []
+    refs: set[str] = set()
+    for key in blobs:
+        added = chunks.get(key, ())
+        if len(added) > limit or (
+            len(refs) + len(added) > limit and len(refs.union(added)) > limit
+        ):
+            if keys:
+                yield keys, refs
+                keys, refs = [], set()
+            if len(added) > limit:
+                # One large file already reads its own chunks in a batch.
+                yield [key], set()
+                continue
+        keys.append(key)
+        refs.update(added)
+    if keys:
+        yield keys, refs
 
 
 class _CountingReader:
@@ -153,6 +206,10 @@ class Codec:
         self.encoder_chunked = _is_chunk_aware(self.encoder)
         self.decoder_chunked = _is_chunk_aware(self.decoder)
         self._reader = _ChunkReader(store) if self.decoder_chunked else None
+        bound = getattr(self.decoder, "_max_chunk_bytes", None)
+        self.batch_limit = (
+            _PREFETCH_BYTES // bound if type(bound) is int and bound > 0 else 0
+        )
 
     def new_sink(self) -> _ChunkSink | None:
         """A sink for one commit's chunks, or None for a plain codec."""
@@ -172,11 +229,30 @@ class Codec:
             return self.decoder(raw, self._reader)
         return self.decoder(raw)
 
-    def decode_sized(self, raw: bytes) -> tuple[Any, int]:
+    def decode_many(
+        self, blobs: dict[str, bytes], chunks: dict[str, list[str]] | None
+    ) -> Iterator[tuple[str, Any, int]]:
+        """Share reads across keys but charge each decoded value separately."""
+        if not chunks or len(chunks) < 2 or self._reader is None:
+            for key, raw in blobs.items():
+                value, size = self.decode_sized(raw)
+                yield key, value, size
+            return
+
+        for keys, refs in _groups(blobs, chunks, self.batch_limit):
+            reader = _BatchReader(self._reader, refs) if refs else self._reader
+            for key in keys:
+                value, size = self.decode_sized(blobs[key], reader)
+                yield key, value, size
+            del reader  # Release this group's chunks before fetching the next.
+
+    def decode_sized(
+        self, raw: bytes, source: _ChunkReader | None = None
+    ) -> tuple[Any, int]:
         """A value, and the bytes it was decoded from: its blob plus any
         chunks a chunked decoder read, which the value usually keeps."""
-        if self.decoder_chunked:
-            reader = _CountingReader(self._reader)  # type: ignore[arg-type]
+        if self._reader is not None:
+            reader = _CountingReader(source or self._reader)
             return self.decoder(raw, reader), len(raw) + reader.nbytes
         return self.decoder(raw), len(raw)
 

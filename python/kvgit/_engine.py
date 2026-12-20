@@ -14,6 +14,7 @@ from ._store import (
     CorruptHeadRecoverer,
     _call,
     _on_tree,
+    _read_blobs,
     _reject_reserved_branch,
     _resolve_head,
     blob_key,
@@ -104,19 +105,12 @@ class Engine:
 
     # -- Reads at the head --
 
-    def get_many(self, keys: list[str]) -> dict[str, bytes]:
+    def get_many(
+        self, keys: list[str], chunks: dict[str, list[str]] | None = None
+    ) -> dict[str, bytes]:
         """The stored bytes of each of ``keys`` the head holds."""
-        # Keys holding equal bytes share one blob, so a blob answers for
-        # every key that points at it.
-        keys_by_blob: dict[str, list[str]] = {}
-        for key, (blob, _size, _chunks) in self._on_tree(
-            "wt_lookup", keys=list(dict.fromkeys(keys))
-        ):
-            keys_by_blob.setdefault(blob, []).append(key)
-        if not keys_by_blob:
-            return {}
-        raw = self.store.get_many(keys_by_blob.keys())
-        return {key: value for blob, value in raw.items() for key in keys_by_blob[blob]}
+        rows = self._on_tree("wt_lookup", keys=list(dict.fromkeys(keys)))
+        return _read_blobs(self.store, rows, chunks)
 
     def keys(self) -> list[str]:
         """Every key at the head. The first call builds the key index

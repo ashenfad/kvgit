@@ -134,8 +134,9 @@ class Worktree(MutableMapping[str, Any]):
             else:
                 fetch.append(key)
         if fetch:
-            for key, raw in self._engine.get_many(fetch).items():
-                value, nbytes = self._codec.decode_sized(raw)
+            chunks = {} if self._codec.batch_limit else None
+            blobs = self._engine.get_many(fetch, chunks)
+            for key, value, nbytes in self._codec.decode_many(blobs, chunks):
                 self._cache.remember(key, value, nbytes)
                 result[key] = value
         return result
