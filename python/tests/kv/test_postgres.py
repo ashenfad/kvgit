@@ -4,7 +4,9 @@ Needs a reachable server: KVGIT_POSTGRES_DSN (default ``dbname=kvgit_test``).
 Skipped when psycopg is missing or the server does not answer.
 """
 
+import multiprocessing
 import os
+import socket
 import threading
 import uuid
 from unittest.mock import MagicMock
@@ -282,6 +284,38 @@ def racing(table):
     s.drop()
     s.close()
     other.close()
+
+
+def _large_chunk_probe(table):
+    store = Postgres(DSN, table=table, max_size=1, create=False)
+    try:
+        with (
+            store._pool.connection() as conn,
+            socket.socket(fileno=os.dup(conn.fileno())) as sock,
+        ):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8192)
+        chunks = {f"chunk:{i:064x}": i.to_bytes(4, "big") for i in range(1500)}
+        batch = _ChunkWrites(chunks, list(chunks))
+        assert store.cas_many({"head": None}, batch)
+        assert store.cas_many({"head": None}, batch)
+        assert store.get_many(*chunks) == chunks
+    finally:
+        store.close()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs a POSIX socket")
+def test_large_chunk_probe_with_small_send_buffer(store, table):
+    """Bound the wait even if both client and server are waiting for input.
+    The parent owns the table so cleanup works even on timeout."""
+    ctx = multiprocessing.get_context("spawn")
+    worker = ctx.Process(target=_large_chunk_probe, args=(table,))
+    worker.start()
+    worker.join(20)
+    if worker.is_alive():
+        worker.kill()
+        worker.join()
+        pytest.fail("Postgres chunk lookup stalled")
+    assert worker.exitcode == 0
 
 
 def test_reuse_omits_stored_values_from_postgres_parameters(store, monkeypatch):
