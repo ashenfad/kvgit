@@ -123,6 +123,10 @@ class Engine:
         with one walk of the tree; later ones read it."""
         return self._on_tree("wt_keys")
 
+    def keys_with_prefix(self, prefixes: tuple[str, ...]) -> list[str]:
+        """Select committed keys without exporting the full index to Python."""
+        return self._on_tree("wt_keys_with_prefix", prefixes=list(prefixes))
+
     def __contains__(self, key: str) -> bool:
         return self._on_tree("wt_contains", key=key)
 

@@ -109,6 +109,7 @@ pub type Op = Machine<Done<Out>>;
 ///   each entry `[blob, size, chunks]`.
 /// - `wt_contains {key}`: whether it holds the key.
 /// - `wt_keys {}`: every key, sorted.
+/// - `wt_keys_with_prefix {prefixes}`: sorted union of prefix ranges.
 /// - `wt_move {root}`: move it to a root it didn't write; null.
 /// - `wt_checkout {commit}`: move it to a commit, reading the commit's
 ///   root and records in one read; `{root, generation}`, either null
@@ -156,6 +157,7 @@ pub const NAMES: &[&str] = &[
     "wt_lookup",
     "wt_contains",
     "wt_keys",
+    "wt_keys_with_prefix",
     "wt_move",
     "wt_checkout",
     "latest_head",
@@ -558,7 +560,12 @@ async fn run(io: &Io, name: &str, args: &Value, notes: &mut Notes) -> Result<Val
         "reset_branch" => {
             Value::Bool(refs::reset_branch(io, text(args, "name")?, text(args, "target")?).await?)
         }
-        "wt_lookup" | "wt_contains" | "wt_keys" | "wt_move" | "wt_checkout" => {
+        "wt_lookup"
+        | "wt_contains"
+        | "wt_keys"
+        | "wt_keys_with_prefix"
+        | "wt_move"
+        | "wt_checkout" => {
             let tree = io
                 .tree()
                 .ok_or_else(|| Error::Invalid(format!("{name} needs a worktree")))?;
@@ -594,6 +601,9 @@ async fn run(io: &Io, name: &str, args: &Value, notes: &mut Notes) -> Result<Val
                     Value::Bool(worktree::contains(io, shape, &tree, text(args, "key")?).await?)
                 }
                 "wt_keys" => strings(worktree::keys(io, shape, &tree).await?),
+                "wt_keys_with_prefix" => strings(
+                    worktree::keys_with_prefix(io, shape, &tree, texts(args, "prefixes")?).await?,
+                ),
                 "wt_checkout" => {
                     let found = worktree::checkout(io, shape, &tree, text(args, "commit")?).await?;
                     Value::Object(vec![

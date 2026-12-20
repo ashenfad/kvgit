@@ -146,6 +146,17 @@ class Worktree(MutableMapping[str, Any]):
         seen.update(self._updates.keys())
         return seen
 
+    def keys_with_prefix(self, *prefixes: str) -> list[str]:
+        """Sorted visible keys matching any prefix, including pending edits."""
+        if not prefixes:
+            return []
+        found = self._engine.keys_with_prefix(prefixes)
+        if not self._updates and not self._removals:
+            return found
+        visible = set(found).difference(self._removals)
+        visible.update(k for k in self._updates if k.startswith(prefixes))
+        return sorted(visible)
+
     def __contains__(self, key: object) -> bool:
         if not isinstance(key, str) or key in self._removals:
             return False

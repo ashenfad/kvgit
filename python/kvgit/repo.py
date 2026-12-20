@@ -539,6 +539,12 @@ class Snapshot(Mapping[str, Any]):
         decode = self._repo._codec.decode
         return {key: decode(raw) for key, raw in self._raw_many(keys).items()}
 
+    def keys_with_prefix(self, *prefixes: str) -> list[str]:
+        """Sorted keys matching any prefix, pinned to this snapshot."""
+        if not prefixes:
+            return []
+        return self._on_tree("wt_keys_with_prefix", prefixes=list(prefixes))
+
     def __iter__(self) -> Iterator[str]:
         return iter(self._on_tree("wt_keys"))
 
@@ -574,6 +580,9 @@ class RawSnapshot(Mapping[str, bytes]):
     def get_many(self, *keys: str) -> dict[str, bytes]:
         """The stored bytes of the given keys that exist here."""
         return self._snapshot._raw_many(keys)
+
+    def keys_with_prefix(self, *prefixes: str) -> list[str]:
+        return self._snapshot.keys_with_prefix(*prefixes)
 
     def __iter__(self) -> Iterator[str]:
         return iter(self._snapshot)

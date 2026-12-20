@@ -75,10 +75,6 @@ impl Tree {
     }
 }
 
-fn root_of(tree: &Shared) -> String {
-    tree.lock().unwrap().root.clone()
-}
-
 /// The entries of those of `keys` the tree holds. With the index built,
 /// a key it lacks is known absent without a read.
 pub async fn lookup(
@@ -117,17 +113,60 @@ pub async fn contains(io: &Io, shape: Shape, tree: &Shared, key: &str) -> Result
 
 /// Every key, sorted, building the index with one walk if it isn't.
 pub async fn keys(io: &Io, shape: Shape, tree: &Shared) -> Result<Vec<String>, Error> {
-    if let Some(index) = tree.lock().unwrap().index() {
-        return Ok(index.iter().cloned().collect());
+    select_keys(io, shape, tree, |index| index.iter().cloned().collect()).await
+}
+
+/// Select a sorted union of prefix ranges from the same index as keys().
+pub async fn keys_with_prefix(
+    io: &Io,
+    shape: Shape,
+    tree: &Shared,
+    mut prefixes: Vec<String>,
+) -> Result<Vec<String>, Error> {
+    if prefixes.is_empty() {
+        return Ok(vec![]);
     }
-    let root = root_of(tree);
-    let mut keys = tree::keys(io.clone(), shape, root.clone()).await?;
-    keys.sort();
+    // Nested prefixes are contiguous after sorting. Keep only the outer
+    // ranges so each matching key is cloned once, in key order.
+    prefixes.sort_unstable();
+    prefixes.dedup_by(|next, previous| next.starts_with(previous.as_str()));
+    select_keys(io, shape, tree, |index| {
+        let mut matches = Vec::new();
+        for prefix in &prefixes {
+            matches.extend(
+                index
+                    .range::<String, _>(prefix..)
+                    .take_while(|key| key.starts_with(prefix))
+                    .cloned(),
+            );
+        }
+        matches
+    })
+    .await
+}
+
+async fn select_keys(
+    io: &Io,
+    shape: Shape,
+    tree: &Shared,
+    select: impl FnOnce(&BTreeSet<String>) -> Vec<String>,
+) -> Result<Vec<String>, Error> {
+    let root = {
+        let t = tree.lock().unwrap();
+        if let Some(index) = t.index() {
+            return Ok(select(index));
+        }
+        t.root.clone()
+    };
+    let index = tree::keys(io.clone(), shape, root.clone())
+        .await?
+        .into_iter()
+        .collect();
+    let keys = select(&index);
     let mut t = tree.lock().unwrap();
-    // A move while the walk ran leaves the index unbuilt: it would
-    // describe the old root.
+    // A move during the walk means this index describes the old root.
     if t.root == root {
-        t.index = Some(keys.iter().cloned().collect());
+        t.index = Some(index);
     }
     Ok(keys)
 }
