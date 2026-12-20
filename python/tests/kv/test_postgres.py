@@ -7,6 +7,7 @@ Skipped when psycopg is missing or the server does not answer.
 import os
 import threading
 import uuid
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -33,6 +34,92 @@ def store(table):
     yield s
     s.drop()
     s.close()
+
+
+class TestCompression:
+    @pytest.mark.parametrize("method", ["auto", "default", "pglz", "lz4"])
+    def test_new_table(self, table, method):
+        with psycopg.connect(DSN) as conn:
+            if conn.info.server_version < 140000:
+                pytest.skip("column compression requires PostgreSQL 14")
+            methods, default = conn.execute(
+                "SELECT enumvals, setting FROM pg_settings "
+                "WHERE name = 'default_toast_compression'"
+            ).fetchone()
+        if method == "lz4" and "lz4" not in methods:
+            pytest.skip("server built without LZ4")
+        expected = method
+        if method == "auto":
+            expected = "lz4" if "lz4" in methods else "default"
+        store = Postgres(DSN, table=table, compression=method)
+        try:
+            assert store._fetch(
+                "SELECT attcompression::text FROM pg_attribute "
+                "WHERE attrelid = %s::regclass AND attname = 'v'",
+                (table,),
+            ) == [({"default": "", "lz4": "l", "pglz": "p"}[expected],)]
+            value = b"record\n" * 10000
+            store.set("large", value)
+            assert store._fetch("SELECT pg_column_compression(v) FROM {t}") == [
+                (default if expected == "default" else expected,)
+            ]
+            assert store.get("large") == value
+        finally:
+            store.drop()
+            store.close()
+
+    def test_reopening_leaves_existing_table_alone(self, table):
+        original = Postgres(DSN, table=table, compression="default")
+        value = b"original" * 10000
+        try:
+            original.set("large", value)
+            reopened = Postgres(DSN, table=table)
+            try:
+                assert reopened.cas_many({"large": value}, {"new": value})
+                assert original.get("new") == value
+                with psycopg.connect(DSN) as conn:
+                    if conn.info.server_version >= 140000:
+                        assert conn.execute(
+                            "SELECT attcompression::text FROM pg_attribute "
+                            "WHERE attrelid = %s::regclass AND attname = 'v'",
+                            (table,),
+                        ).fetchone() == ("",)
+            finally:
+                reopened.close()
+        finally:
+            original.drop()
+            original.close()
+
+    def test_legacy_server(self):
+        pool = MagicMock()
+        conn = pool.connection.return_value.__enter__.return_value
+        conn.info.server_version = 130000
+        Postgres(pool=pool)
+        conn.execute.assert_called_once()
+        assert "COMPRESSION" not in conn.execute.call_args.args[0].as_string()
+        with pytest.raises(ValueError, match="PostgreSQL 14"):
+            Postgres(pool=pool, compression="lz4")
+
+    def test_build_without_lz4(self):
+        pool = MagicMock()
+        conn = pool.connection.return_value.__enter__.return_value
+        conn.info.server_version = 140000
+        conn.execute.side_effect = [psycopg.errors.FeatureNotSupported(), None]
+        Postgres(pool=pool)
+        first, retry = conn.execute.call_args_list
+        assert "COMPRESSION lz4" in first.args[0].as_string()
+        assert "COMPRESSION" not in retry.args[0].as_string()
+        conn.execute.side_effect = psycopg.errors.FeatureNotSupported()
+        with pytest.raises(psycopg.errors.FeatureNotSupported):
+            Postgres(pool=pool, compression="lz4")
+        pool.close.assert_not_called()
+
+    def test_create_false_and_invalid_setting(self):
+        pool = MagicMock()
+        Postgres(pool=pool, create=False)
+        with pytest.raises(ValueError, match="invalid compression"):
+            Postgres(pool=pool, compression="unknown")
+        pool.connection.assert_not_called()
 
 
 class TestBasic:

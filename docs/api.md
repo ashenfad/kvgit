@@ -1018,6 +1018,28 @@ repo = Repo(backend)
 | `pool` | `None` | An existing `psycopg_pool.ConnectionPool` to draw from; its connections should be in autocommit mode. |
 | `create` | `True` | Create the table if it does not exist. |
 | `max_size` | `8` | Size of the pool the store opens when `pool` is not given. |
+| `compression` | `"auto"` | TOAST compression for the value column of a **new** table. Accepts `"auto"`, `"default"`, `"lz4"` or `"pglz"`. |
+
+For new tables, `"auto"` prefers LZ4 on PostgreSQL 14 or later when the server
+was built with LZ4 support. Otherwise it uses the server default.
+Use `"default"` to follow the server setting, or `"lz4"` or `"pglz"` to
+request a particular method. An explicit LZ4 request fails if the server
+cannot create the table with LZ4. PostgreSQL handles compression on disk.
+The bytes kvgit reads and writes stay the same.
+
+Opening an existing table leaves its settings alone, even with an explicit
+method. With `create=False` kvgit skips table creation entirely.
+To opt an existing store into LZ4, run the following once as the table
+owner, substituting your table name. Choose a quiet time because
+[`ALTER TABLE`](https://www.postgresql.org/docs/current/sql-altertable.html)
+requires an exclusive lock. It leaves existing rows in place, so old and new
+values can use different compression methods.
+
+```sql
+ALTER TABLE kvgit ALTER COLUMN v SET COMPRESSION lz4;
+```
+
+Use `SET COMPRESSION default` to follow the server setting again for future writes.
 
 Keys are a `text COLLATE "C"` primary key, so `keys(prefix)` is an index range scan; values are `bytea`. Every method but `cas_many` is one statement on an autocommit connection — one round trip, atomic on its own — and batch writes go in key order, so concurrent batches upserting overlapping keys cannot deadlock.
 
