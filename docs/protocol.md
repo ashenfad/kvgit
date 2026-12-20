@@ -84,8 +84,8 @@ By name, each taking a JSON object and answering JSON:
   `diff`, `merge_base`, `ancestry_delta`, `is_ancestor`,
   `ancestors_above`.
 - **The store.** `check_version`, `gc`.
-- **A worktree.** `wt_lookup`, `wt_contains`, `wt_keys`, `wt_move`,
-  `wt_checkout`, on the worktree state the operation is given.
+- **A worktree.** `wt_lookup`, `wt_contains`, `wt_keys`, `wt_keys_with_prefix`,
+  `wt_move`, `wt_checkout`, on the worktree state the operation is given.
 - **Sync.** `sync_head`, `claim_sync_head`, `set_sync_head`,
   `clear_sync_head`, `mark_syncing`, `has_sync_head`,
   `delete_branch_unless_synced`, `publish_head`, `pull_plan`,

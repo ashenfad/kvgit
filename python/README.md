@@ -68,6 +68,19 @@ with Repo(Disk("/tmp/kvgit-demo")) as on_disk:
         print(c.hash[:8], c.info)  # the commit, then the empty root commit
 ```
 
+### Listing keys by prefix
+
+Use `wt.keys_with_prefix("src/", "tests/")` to list keys starting with
+either string, sorted and without duplicates. The result includes pending
+edits. Calling with no prefixes returns an empty list. A single empty
+string matches every key. Snapshots support the same queries at their
+pinned commit.
+
+The first listing builds the same in-memory key set as `keys()`. Later
+prefix queries seek directly to the matching ranges. Pending writes are
+filtered in Python. Each new worktree or snapshot builds its own key set
+on demand. These queries add no records to the store.
+
 ## For git users
 
 | git | kvgit |
