@@ -301,20 +301,25 @@ class Postgres(KVStore):
         # Probe in the same round trip, after locking the GC lease.
         # A shared row lock lets other commits reuse the same chunk
         # but keeps it from being deleted or updated until commit.
-        reuse = None
         if chunks:
             reuse = conn.execute(
                 self._q("SELECT k FROM {t} WHERE k = ANY(%s) ORDER BY k FOR SHARE"),
                 (chunks,),
             )
-        pipeline.sync()
+            # Fetch the last cursor to flush the entire pipeline before
+            # waiting for results. With a large array and a small socket
+            # buffer, psycopg's pipeline.sync() can wait for a reply
+            # while part of the query is still buffered on the client.
+            existing = {k for (k,) in reuse.fetchall()}
+        else:
+            pipeline.sync()
+            existing = set()
         claimed = [row[0] for row in claim.fetchall()] if claim else []
         if len(claimed) != len(absent):
             return None
         current = {k: bytes(v) for k, v in lock.fetchall()} if lock else {}
         if any(current.get(k) != expected[k] for k in present):
             return None
-        existing = {k for (k,) in reuse.fetchall()} if reuse else set()
         # Claimed placeholders were absent before this transaction.
         existing.difference_update(claimed)
         return claimed, existing
