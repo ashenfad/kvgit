@@ -21,6 +21,8 @@ export interface NamespaceableStore<V = unknown> {
   set(key: string, value: V): void
   delete(key: string): Promise<boolean>
   keys(): Promise<string[]>
+  /** Sorted union of visible keys starting with any supplied prefix. */
+  keysWithPrefix?(...prefixes: string[]): Promise<string[]>
 }
 
 export class Namespaced<V = unknown> implements NamespaceableStore<V> {
@@ -61,26 +63,28 @@ export class Namespaced<V = unknown> implements NamespaceableStore<V> {
   /** Direct child keys in this namespace (excluding nested
    *  sub-namespaces), sorted. */
   async keys(): Promise<string[]> {
-    const prefix = `${this.namespace}/`
-    const out: string[] = []
-    for (const k of await this.store.keys()) {
-      if (!k.startsWith(prefix)) continue
-      const remainder = k.slice(prefix.length)
-      if (remainder.length === 0 || remainder.includes('/')) continue
-      out.push(remainder)
-    }
-    return out
+    return this.keysWithPrefix('')
+  }
+
+  /** Matching direct children, relative to this namespace. */
+  async keysWithPrefix(...prefixes: string[]): Promise<string[]> {
+    if (prefixes.length === 0) return []
+    const matches = await this.#matchingKeys(prefixes)
+    return matches.filter((key) => key.length > 0 && !key.includes('/'))
   }
 
   /** All keys under this namespace, including those in nested
    *  sub-namespaces, sorted. */
   async descendantKeys(): Promise<string[]> {
-    const prefix = `${this.namespace}/`
-    const out: string[] = []
-    for (const k of await this.store.keys()) {
-      if (k.startsWith(prefix)) out.push(k.slice(prefix.length))
-    }
-    return out
+    return this.#matchingKeys([''])
+  }
+
+  async #matchingKeys(prefixes: string[]): Promise<string[]> {
+    const full = prefixes.map((prefix) => this.prefixed(prefix))
+    const matches = this.store.keysWithPrefix
+      ? await this.store.keysWithPrefix(...full)
+      : (await this.store.keys()).filter((key) => full.some((prefix) => key.startsWith(prefix)))
+    return matches.map((key) => key.slice(this.namespace.length + 1))
   }
 
   // --- Writes ---

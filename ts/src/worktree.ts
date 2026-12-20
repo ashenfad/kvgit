@@ -177,11 +177,27 @@ export class Worktree<V = Uint8Array> {
   /** Every key visible here, sorted: committed, plus pending, minus
    *  deleted. */
   async keys(): Promise<string[]> {
+    return this.#visibleKeys(await this.#engine.keys())
+  }
+
+  /** Visible keys starting with any supplied prefix, sorted and unique.
+   *  No prefixes match nothing. An empty string matches every key. */
+  async keysWithPrefix(...prefixes: string[]): Promise<string[]> {
+    if (prefixes.length === 0) return []
+    return this.#visibleKeys(await this.#engine.keysWithPrefix(prefixes), prefixes)
+  }
+
+  #visibleKeys(committed: string[], prefixes?: string[]): string[] {
+    // Worktree.keys() uses JS string order, which can differ from the
+    // core's Unicode scalar order for keys outside the basic plane.
+    if (!this.#updates.size && !this.#removals.size) return committed.sort()
     const seen = new Set<string>()
-    for (const key of await this.#engine.keys()) {
+    for (const key of committed) {
       if (!this.#removals.has(key)) seen.add(key)
     }
-    for (const key of this.#updates.keys()) seen.add(key)
+    for (const key of this.#updates.keys()) {
+      if (!prefixes || prefixes.some((prefix) => key.startsWith(prefix))) seen.add(key)
+    }
     return [...seen].sort()
   }
 

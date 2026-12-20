@@ -503,6 +503,12 @@ export class Snapshot<V = Uint8Array> {
     return (await this.#onTree('wt_keys', {})) as string[]
   }
 
+  /** Keys matching any prefix, in the same order as this snapshot's keys(). */
+  async keysWithPrefix(...prefixes: string[]): Promise<string[]> {
+    if (prefixes.length === 0) return []
+    return (await this.#onTree('wt_keys_with_prefix', { prefixes })) as string[]
+  }
+
   async size(): Promise<number> {
     return (await this.keys()).length
   }
@@ -534,6 +540,7 @@ interface RawSource {
   rawMany(keys: Iterable<string>): Promise<Map<string, Uint8Array>>
   has(key: string): Promise<boolean>
   keys(): Promise<string[]>
+  keysWithPrefix(...prefixes: string[]): Promise<string[]>
 }
 
 /** A snapshot's stored bytes, undecoded. */
@@ -559,5 +566,9 @@ export class RawSnapshot {
 
   async keys(): Promise<string[]> {
     return this.#snapshot.keys()
+  }
+
+  async keysWithPrefix(...prefixes: string[]): Promise<string[]> {
+    return this.#snapshot.keysWithPrefix(...prefixes)
   }
 }

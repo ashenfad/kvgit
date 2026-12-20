@@ -201,6 +201,11 @@ export class Engine {
     return (await this.#onTree('wt_keys', {})) as string[]
   }
 
+  /** Return only matching committed keys across the WASM boundary. */
+  async keysWithPrefix(prefixes: string[]): Promise<string[]> {
+    return (await this.#onTree('wt_keys_with_prefix', { prefixes })) as string[]
+  }
+
   // --- Moving the branch ---
 
   /** Commit `updates` and `removals` on the head, fast-forward or

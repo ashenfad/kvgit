@@ -53,6 +53,61 @@ describe('the key index', () => {
     expect(store.nodeReads()).toEqual([])
   })
 
+  it('shares one index between prefix and full listings, including after a commit', async () => {
+    const { store, repo } = await seeded()
+    const wt = await repo.worktree('main')
+    store.reads = []
+    expect(await wt.keysWithPrefix()).toEqual([])
+    expect(store.nodeReads()).toEqual([])
+    expect(await wt.keysWithPrefix('k/299', 'k/000', 'k/299')).toEqual(['k/000', 'k/299'])
+    expect(store.nodeReads().length).toBeGreaterThan(0)
+    store.reads = []
+    expect(await wt.keysWithPrefix('k/00', 'k/001')).toHaveLength(10)
+    expect(await wt.keys()).toHaveLength(300)
+    expect(store.reads).toEqual([])
+    wt.set('k/new', enc.encode('n'))
+    await wt.delete('k/000')
+    await wt.commit()
+    store.reads = []
+    expect(await wt.keysWithPrefix('k/new', 'k/000')).toEqual(['k/new'])
+    expect(store.reads).toEqual([])
+  })
+
+  it('matches filtering keys() across overlapping prefixes, Unicode and pending edits', async () => {
+    const repo = await Repo.open(new Memory())
+    const wt = await repo.worktree('main', { create: true })
+    for (const name of ['a', 'aa', 'ab', 'z', '🌲/a', '\ue000', '\u{10ffff}/a']) {
+      wt.set(name, enc.encode(name))
+    }
+    await wt.commit()
+    const snap = await repo.snapshot({ branch: 'main' })
+    wt.set('ab', enc.encode('overwritten'))
+    wt.set('aa/new', enc.encode('pending'))
+    wt.set('other', enc.encode('unrelated'))
+    await wt.delete('a')
+    for (const tree of [wt, snap, snap.raw]) {
+      const keys = await tree.keys()
+      for (const prefixes of [
+        ['aa', 'a', 'ab', 'a'],
+        ['🌲', '\ue000', '\u{10ffff}'],
+        ['missing'],
+        ['a', ''],
+        [],
+      ]) {
+        expect(await tree.keysWithPrefix(...prefixes)).toEqual(
+          keys.filter((key) => prefixes.some((prefix) => key.startsWith(prefix))),
+        )
+      }
+    }
+    await wt.commit({ keys: ['a'] })
+    expect(await wt.keysWithPrefix('a')).toEqual(['aa', 'aa/new', 'ab'])
+    expect(await (await repo.snapshot({ branch: 'main' })).keysWithPrefix('a')).toEqual([
+      'aa',
+      'ab',
+    ])
+    expect(await snap.raw.keysWithPrefix('a')).toEqual(['a', 'aa', 'ab'])
+  })
+
   it('follows a commit by its own changes', async () => {
     const { store, repo } = await seeded()
     const wt = await repo.worktree('main')
@@ -77,6 +132,7 @@ describe('the key index', () => {
     await other.delete('k/001')
     await other.commit()
     await wt.refresh()
+    expect(await wt.keysWithPrefix('k/001', 'k/theirs')).toEqual(['k/theirs'])
     const keys = new Set(await wt.keys())
     expect(keys.has('k/theirs')).toBe(true)
     expect(keys.has('k/001')).toBe(false)

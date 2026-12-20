@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { IndexedDB } from '../src/backends/idb'
+import { Namespaced, Repo } from '../src/index'
 import { runConformance } from './kv-conformance'
 
 const enc = new TextEncoder()
@@ -35,6 +36,24 @@ runConformance('IndexedDB', async () => {
 })
 
 describe('IndexedDB — backend-specific', () => {
+  it('uses native prefix ranges through a worktree and pinned snapshot', async () => {
+    const db = await IndexedDB.open({ dbName: uniqueDbName() })
+    openHandles.push(db)
+    const repo = await Repo.open(db)
+    const wt = await repo.worktree('main', { create: true })
+    wt.set('src/a', bytes('a'))
+    wt.set('src-old/z', bytes('z'))
+    await wt.commit()
+    const snap = await repo.snapshot({ branch: 'main' })
+    expect(await wt.keysWithPrefix('src/', 'src/a')).toEqual(['src/a'])
+    wt.set('src/b', bytes('b'))
+    await wt.delete('src/a')
+    expect(await new Namespaced(wt, 'src').keys()).toEqual(['b'])
+    await wt.commit()
+    expect(await wt.keysWithPrefix('src/')).toEqual(['src/b'])
+    expect(await snap.raw.keysWithPrefix('src/')).toEqual(['src/a'])
+  })
+
   it('persists across close + reopen of the same database', async () => {
     const dbName = uniqueDbName()
     const a = await IndexedDB.open({ dbName })

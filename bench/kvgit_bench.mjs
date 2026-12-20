@@ -14,6 +14,7 @@ import { cpus, release, type } from 'node:os'
 import { parseArgs } from 'node:util'
 import { Memory } from '../ts/dist/backends/memory.js'
 import { MemoryRemote, Repo, pullBranch, pushBranch } from '../ts/dist/index.js'
+import { prefixQueries } from './prefix.mjs'
 
 const HOST = 'ts'
 
@@ -310,6 +311,12 @@ const { values: args } = parseArgs({
 })
 const results = new Results()
 const rounds = args.quick ? 2 : 5
+if (args.only === 'prefix') {
+  for (const n of args.quick ? [100] : [100, 1000, 10000]) {
+    const samples = await prefixQueries(new Memory(), n, args.quick ? 2 : 11)
+    for (const [name, times] of Object.entries(samples)) results.add(`prefix.${n}.${name}`, times)
+  }
+}
 if (args.only === undefined || args.only === 'world') {
   await world(results, args.quick ? 2_000 : 100_000, rounds)
 }

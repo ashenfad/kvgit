@@ -105,6 +105,17 @@ for await (const c of repo.log({ branch: 'main' })) console.log(c.hash, c.info)
   repository's content cache, and a commit rewrites only the paths it
   changes. The first `keys()` builds an index the later ones read.
   `lazy` is accepted and does nothing.
+- **Prefix queries.** Use `await wt.keysWithPrefix('src/', 'tests/')` to
+  get matching keys in the same order as `keys()`, including pending
+  edits, with overlaps returned once. No arguments returns an empty
+  list. An empty string matches everything. Snapshots and raw snapshots
+  support the same query at their pinned commit. The first listing
+  builds the worktree or snapshot's in-memory index. Later queries
+  seek to each range and only matching committed keys cross the WASM
+  boundary. Pending updates are filtered in JavaScript.
+  `Namespaced.keysWithPrefix()` matches direct children by relative key.
+  `Namespaced.keys()` and `descendantKeys()` also use the range query
+  automatically when the underlying store provides it.
 - **Caches.** A store's repositories remember what it never rewrites
   (tree nodes, commit records) in one content cache of `cacheBytes`,
   set by the first `Repo.open` over the store, and each worktree
