@@ -5,6 +5,7 @@ Requires ``pip install kvgit[postgres]`` (psycopg 3 and its pool).
 
 import re
 from collections.abc import Iterable, Mapping
+from typing import Literal
 
 from .base import KVStore, prefix_upper_bound
 
@@ -53,6 +54,10 @@ class Postgres(KVStore):
             call pays for an implicit ``BEGIN`` and ``COMMIT``.
         create: Create the table if it does not exist.
         max_size: Pool size when this store opens its own pool.
+        compression: TOAST compression for a new table's values. "auto"
+            prefers LZ4 when available. "default" follows the server
+            setting. "lz4" and "pglz" request a specific method.
+            Opening an existing table never changes its compression.
     """
 
     def __init__(
@@ -63,9 +68,12 @@ class Postgres(KVStore):
         pool: "ConnectionPool | None" = None,
         create: bool = True,
         max_size: int = 8,
+        compression: Literal["auto", "default", "lz4", "pglz"] = "auto",
     ) -> None:
         if not _TABLE_NAME.match(table):
             raise ValueError(f"invalid table name: {table!r}")
+        if compression not in ("auto", "default", "lz4", "pglz"):
+            raise ValueError(f"invalid compression: {compression!r}")
         self._owns_pool = pool is None
         self._pool = pool or ConnectionPool(
             conninfo,
@@ -77,10 +85,41 @@ class Postgres(KVStore):
         self._table = table
         self._t = sql.Identifier(table)
         if create:
-            self._exec(
-                'CREATE TABLE IF NOT EXISTS {t} (k text COLLATE "C" PRIMARY KEY, '
-                "v bytea NOT NULL)"
-            )
+            try:
+                self._create_table(compression)
+            except Exception:
+                self.close()
+                raise
+
+    def _create_table(self, compression: str) -> None:
+        prefix = (
+            'CREATE TABLE IF NOT EXISTS {t} (k text COLLATE "C" PRIMARY KEY, v bytea'
+        )
+        suffix = " NOT NULL)"
+        # Keep the usual open to one statement. PostgreSQL before 14 only
+        # has PGLZ and cannot parse a column COMPRESSION clause.
+        try:
+            with self._pool.connection() as conn:
+                if conn.info.server_version < 140000:
+                    if compression == "lz4":
+                        raise ValueError(
+                            "lz4 compression requires PostgreSQL 14 or later"
+                        )
+                    compression = "default"
+                if compression == "default":
+                    clause = ""
+                elif compression == "pglz":
+                    clause = " COMPRESSION pglz"
+                else:
+                    clause = " COMPRESSION lz4"
+                conn.execute(self._q(prefix + clause + suffix))
+        except errors.FeatureNotSupported:
+            # A build without LZ4 rejects the clause on table creation.
+            # Retry outside the connection context so even a pool without
+            # autocommit has rolled back the failed statement.
+            if compression != "auto":
+                raise
+            self._exec(prefix + suffix)
 
     # ---- plumbing ----
 
