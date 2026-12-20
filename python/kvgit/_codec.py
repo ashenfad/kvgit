@@ -50,7 +50,7 @@ class _ChunkReader:
         return raw
 
     def get_many(self, refs):
-        prefixed = [CHUNK_PREFIX + r for r in refs]
+        prefixed = [CHUNK_PREFIX + r for r in dict.fromkeys(refs)]
         raw = self._kv.get_many(*prefixed)
         # Strip the prefix back off so callers see the codec-level refs.
         return {k[len(CHUNK_PREFIX) :]: v for k, v in raw.items()}
@@ -74,8 +74,11 @@ class _CountingReader:
         return raw
 
     def get_many(self, refs):
+        # An assembled value can repeat one chunk many times. Fetch it
+        # once but charge the value cache for every occurrence.
+        refs = list(refs)
         found = self._reader.get_many(refs)
-        self.nbytes += sum(len(v) for v in found.values())
+        self.nbytes += sum(len(found[ref]) for ref in refs if ref in found)
         return found
 
     def prefetch(self, refs) -> None:
