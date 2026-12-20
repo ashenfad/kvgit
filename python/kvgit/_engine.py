@@ -158,9 +158,9 @@ class Engine:
                 f"on_conflict must be 'raise' or 'abandon', got {on_conflict!r}"
             )
         # The bytes the commit writes stay here; the core names them by
-        # key. Every blob and chunk is written, even one already stored,
-        # so the batch holds everything its commit needs whatever a sweep
-        # took before it landed.
+        # key. Every chunk goes into the batch even if already stored.
+        # Only the store, inside that transaction, can know which chunks
+        # are still there after a concurrent sweep.
         held: dict[str, bytes] = {}
         entries = []
         for key, value in updates.items():
@@ -189,7 +189,7 @@ class Engine:
             self._stamped,
             *self._known(self.head),
         )
-        return self._land(op, held, hosted)
+        return self._land(op, held, hosted, chunk_keys=chunk_keys)
 
     def merge(
         self,
@@ -266,6 +266,8 @@ class Engine:
         held: dict[str, bytes],
         hosted: list[MergePolicy],
         post_check: PostCheck | None = None,
+        *,
+        chunk_keys: list[str] | None = None,
     ) -> MergeResult:
         """Run a commit or merge, and move to what it landed."""
         op.use_tree(self._tree)
@@ -273,6 +275,7 @@ class Engine:
             op,
             self.store,
             held=held,
+            chunk_keys=chunk_keys,
             merge_fns=hosted,
             post_check=post_check,
             recoverer=self._recover,

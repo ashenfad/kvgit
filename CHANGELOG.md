@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Python's `Postgres` store prefers LZ4 compression for new tables when the server supports it. Existing tables keep their settings. Pass `compression="default"` to follow the server default, or select `"lz4"` or `"pglz"` explicitly.
+- Python's `Disk` and `Postgres` stores reuse immutable chunks already present when committing chunked values. PostgreSQL sends only missing chunk bodies to the server. Existing tables, codecs and custom backends need no changes.
 
 ## [0.5.5] - 2026-12-20
 

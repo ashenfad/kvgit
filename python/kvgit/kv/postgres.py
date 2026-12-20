@@ -4,10 +4,10 @@ Requires ``pip install kvgit[postgres]`` (psycopg 3 and its pool).
 """
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Set
 from typing import Literal
 
-from .base import KVStore, prefix_upper_bound
+from .base import KVStore, _ChunkWrites, prefix_upper_bound
 
 try:
     from psycopg import errors, sql
@@ -236,10 +236,14 @@ class Postgres(KVStore):
                 # writes and the commit in a second.
                 with conn.pipeline() as pipeline:
                     conn.execute("BEGIN")
-                    claimed = self._claim_and_check(conn, pipeline, expected)
-                    if claimed is None:
+                    chunks = writes.chunks if isinstance(writes, _ChunkWrites) else []
+                    check = self._claim_and_check(conn, pipeline, expected, chunks)
+                    if check is None:
                         conn.execute("ROLLBACK")
                         return False
+                    claimed, present = check
+                    if present:
+                        writes = {k: v for k, v in writes.items() if k not in present}
                     if writes:
                         conn.execute(
                             self._q(self._UPSERT), self._sorted_columns(writes)
@@ -263,8 +267,8 @@ class Postgres(KVStore):
                 raise
 
     def _claim_and_check(
-        self, conn, pipeline, expected: Mapping[str, bytes | None]
-    ) -> list[str] | None:
+        self, conn, pipeline, expected: Mapping[str, bytes | None], chunks: list[str]
+    ) -> tuple[list[str], Set[str]] | None:
         """Lock every expected key against every other writer, then check.
 
         A key expected to hold a value is read ``FOR UPDATE``: any other
@@ -275,8 +279,8 @@ class Postgres(KVStore):
         fails. So no change to an expected key can land between the check
         and the write, whichever method makes it.
 
-        Returns the keys given placeholders, or None if an expectation
-        does not hold.
+        Returns the keys given placeholders and the chunks protected
+        until commit, or None if an expectation does not hold.
         """
         absent = sorted(k for k, v in expected.items() if v is None)
         present = sorted(k for k, v in expected.items() if v is not None)
@@ -294,6 +298,15 @@ class Postgres(KVStore):
                 self._q("SELECT k, v FROM {t} WHERE k = ANY(%s) ORDER BY k FOR UPDATE"),
                 (present,),
             )
+        # Probe in the same round trip, after locking the GC lease.
+        # A shared row lock lets other commits reuse the same chunk
+        # but keeps it from being deleted or updated until commit.
+        reuse = None
+        if chunks:
+            reuse = conn.execute(
+                self._q("SELECT k FROM {t} WHERE k = ANY(%s) ORDER BY k FOR SHARE"),
+                (chunks,),
+            )
         pipeline.sync()
         claimed = [row[0] for row in claim.fetchall()] if claim else []
         if len(claimed) != len(absent):
@@ -301,7 +314,10 @@ class Postgres(KVStore):
         current = {k: bytes(v) for k, v in lock.fetchall()} if lock else {}
         if any(current.get(k) != expected[k] for k in present):
             return None
-        return claimed
+        existing = {k for (k,) in reuse.fetchall()} if reuse else set()
+        # Claimed placeholders were absent before this transaction.
+        existing.difference_update(claimed)
+        return claimed, existing
 
     def _retrying(self, attempt):
         """Run a write, retrying one Postgres chose as a deadlock victim.

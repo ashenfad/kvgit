@@ -15,7 +15,7 @@ import diskcache
 import pytest
 
 from kvgit import Repo, StorageVersionError
-from kvgit.kv.base import KVStore
+from kvgit.kv.base import KVStore, _ChunkWrites
 from kvgit.kv.disk import DB_NAME, Disk
 
 
@@ -25,6 +25,21 @@ def disk_store():
     store = Disk(tmpdir)
     yield store, tmpdir
     shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def test_reuse_probes_in_batches_and_only_inserts_missing_chunks(disk_store):
+    store, _ = disk_store
+    chunks = {f"chunk-{i}": b"value" for i in range(1100)}
+    store.set_many(chunks)
+    writes = _ChunkWrites(
+        {**chunks, "missing": b"new", "head": b"tip"}, [*chunks, "missing"]
+    )
+    with store._use() as db:
+        before = db.total_changes
+        assert store.cas_many({}, writes)
+        assert db.total_changes - before == 2
+    assert store.get("missing") == b"new"
+    assert store.get("head") == b"tip"
 
 
 class TestDiskBasic:
