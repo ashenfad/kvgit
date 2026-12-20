@@ -958,6 +958,19 @@ from kvgit.kv.base import KVStore
 
 `cas(key, value, expected)` is the one-key case, provided by the base class on top of `cas_many`.
 
+When committing a chunked value, Python supplies every referenced chunk
+to the conditional write. `Disk` and `Postgres` check for those immutable
+chunks inside the transaction and write only missing bodies. SQLite holds
+the write lock throughout. PostgreSQL locks matching rows for share in the
+same round trip as the expectation checks, so a concurrent deletion must
+wait. A retry checks again. Reuse assumes stored content matches its
+content address and does not verify or repair existing chunks.
+
+This optimization applies only to chunks identified by a committing codec.
+Ordinary `cas_many` writes still replace values regardless of key prefix.
+Backends can keep writing the complete mapping as before. The codec still
+processes the whole value, and every reference remains visible to GC.
+
 A backend implements `cas_many` with whatever multi-key atomicity it has: a lock (`Memory`), a SQLite transaction (`Disk`), a Postgres transaction (`Postgres`), or — outside kvgit — a Redis `MULTI`/`WATCH`, a DynamoDB transactional write. `keys(prefix)` lets a backend with an ordered index answer the sweep's and the branch listing's prefix scans without reading every key; `Memory` and `Disk` filter, `Postgres` scans an index range.
 
 ---

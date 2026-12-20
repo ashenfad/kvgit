@@ -26,7 +26,7 @@ from .errors import (
     UnknownCommitError,
     UnknownTagError,
 )
-from .kv.base import KVStore
+from .kv.base import KVStore, _ChunkWrites
 
 logger = logging.getLogger("kvgit")
 
@@ -62,6 +62,7 @@ def steps(
     store: KVStore,
     *,
     held: dict[str, bytes] | None = None,
+    chunk_keys: list[str] | None = None,
     merge_fns: Sequence[Callable[..., Any]] = (),
     post_check: Callable[[str, bytes], bool] | None = None,
     recoverer: Callable[[KVStore, str], Any] | None = None,
@@ -121,6 +122,12 @@ def steps(
             elif kind == "cas":
                 _, expect, writes, removes = request
                 values = {k: held[k] if v is None else v for k, v in writes}
+                if chunk_keys:
+                    # Only the codec's content-addressed writes in this
+                    # particular batch qualify. Never infer this by prefix.
+                    chunks = [k for k in chunk_keys if k in values]
+                    if chunks:
+                        values = _ChunkWrites(values, chunks)
                 reply = store.cas_many(dict(expect), values, removes)
             elif kind == "wait":
                 sleep(request[1])

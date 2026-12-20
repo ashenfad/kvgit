@@ -13,6 +13,7 @@ import pytest
 
 psycopg = pytest.importorskip("psycopg")
 
+from kvgit.kv.base import _ChunkWrites  # noqa: E402
 from kvgit.kv.postgres import Postgres  # noqa: E402
 
 DSN = os.environ.get("KVGIT_POSTGRES_DSN", "dbname=kvgit_test")
@@ -259,8 +260,8 @@ class RacingStore(Postgres):
     race = None
     raced_blocked: bool | None = None
 
-    def _claim_and_check(self, conn, pipeline, expected):
-        claimed = super()._claim_and_check(conn, pipeline, expected)
+    def _claim_and_check(self, conn, pipeline, expected, chunks):
+        claimed = super()._claim_and_check(conn, pipeline, expected, chunks)
         race, type(self).race = type(self).race, None
         if race is not None:
             racer = threading.Thread(target=race)
@@ -281,6 +282,60 @@ def racing(table):
     s.drop()
     s.close()
     other.close()
+
+
+def test_reuse_omits_stored_values_from_postgres_parameters(store, monkeypatch):
+    sent = []
+    sort = store._sorted_columns
+
+    def record(items):
+        sent.append(dict(items))
+        return sort(items)
+
+    store.set("chunk", b"old")
+    monkeypatch.setattr(store, "_sorted_columns", record)
+    writes = _ChunkWrites(
+        {"chunk": b"old", "new": b"fresh", "head": b"tip"}, ["chunk", "new"]
+    )
+    assert store.cas_many({}, writes)
+    assert sent == [{"new": b"fresh", "head": b"tip"}]
+    assert store.get_many(writes) == writes
+
+
+def test_deadlock_retry_probes_chunks_again(store, monkeypatch):
+    store.set("chunk", b"data")
+    writes = _ChunkWrites({"chunk": b"data", "head": b"tip"}, ["chunk"])
+    original = store._cas_many_once
+    sort = store._sorted_columns
+    attempts = []
+
+    def simulate_deadlock(items):
+        attempts.append(dict(items))
+        if len(attempts) == 1:
+            raise psycopg.errors.DeadlockDetected()
+        return sort(items)
+
+    def remove_after_rollback(*args):
+        if attempts:
+            store.remove("chunk")
+        return original(*args)
+
+    monkeypatch.setattr(store, "_sorted_columns", simulate_deadlock)
+    monkeypatch.setattr(store, "_cas_many_once", remove_after_rollback)
+    assert store.cas_many({"head": None}, writes)
+    assert attempts == [{"head": b"tip"}, writes]
+    assert store.get_many(writes) == writes
+
+
+def test_reused_chunk_cannot_disappear_before_commit(racing):
+    store, other = racing
+    store.set("chunk", b"data")
+    RacingStore.race = lambda: other.remove("chunk")
+    writes = _ChunkWrites({"chunk": b"data", "head": b"tip"}, ["chunk"])
+    assert store.cas_many({}, writes)
+    RacingStore.racer.join(10)
+    assert RacingStore.raced_blocked is True
+    assert store.get("chunk") is None  # The deletion happened after commit.
 
 
 class TestNoWriteLandsBetweenCheckAndBatch:

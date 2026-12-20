@@ -11,7 +11,10 @@ import uuid
 
 import pytest
 
-from kvgit.kv.base import prefix_upper_bound
+from kvgit import Repo
+from kvgit._store import CHUNK_PREFIX
+from kvgit.codecs._hash import hash_bytes
+from kvgit.kv.base import _ChunkWrites, prefix_upper_bound
 from kvgit.kv.composite import Composite
 from kvgit.kv.disk import Disk
 from kvgit.kv.memory import Memory
@@ -68,6 +71,71 @@ def store(request, tmp_path):
         disk = Disk(str(tmp_path / "store"))
         yield Composite([Memory(), disk])
         disk.close()
+
+
+def test_chunk_reuse_is_a_hint_only_for_codec_writes(store):
+    chunk = CHUNK_PREFIX + hash_bytes(b"first")
+    assert store.cas_many({}, {chunk: b"first"})
+    assert store.cas_many({chunk: b"first"}, {chunk: b"replacement"})
+    assert store.get(chunk) == b"replacement"
+
+
+def test_chunk_batch_preserves_cas_semantics(store):
+    a, b = (CHUNK_PREFIX + hash_bytes(v) for v in (b"one", b"two"))
+    store.set_many({a: b"one", "head": b"old", "gone": b"x"})
+    writes = _ChunkWrites({a: b"one", b: b"two", "head": b"new"}, [a, b])
+    assert not store.cas_many({"head": b"stale"}, writes, ["gone"])
+    assert store.get_many(a, b, "head", "gone") == {
+        a: b"one",
+        "head": b"old",
+        "gone": b"x",
+    }
+    with pytest.raises(ValueError):
+        store.cas_many({}, writes, [a])
+    assert store.cas_many({"head": b"old", b: None}, writes, ["gone"])
+    assert store.get_many(a, b, "head", "gone") == writes
+    assert writes[a] == b"one"  # The caller's batch is intact for retries.
+
+
+def test_sweep_between_preparing_chunks_and_landing_retries_with_bytes(
+    store, monkeypatch
+):
+    def encode(value, sink):
+        return sink.put(value).encode()
+
+    def decode(blob, reader):
+        return reader.get(blob.decode())
+
+    repo = Repo(store, codec=(encode, decode))
+    wt = repo.worktree("writer", create=True)
+    wt["file"] = b"original"
+    wt.commit()
+    # A sweep can still take this chunk until the commit batch lands.
+    payload = b"previously unreferenced"
+    key = CHUNK_PREFIX + hash_bytes(payload)
+    store.set(key, payload)
+    cas = store.cas_many
+    attempts = []
+
+    def sweep_once(expected, writes, removes=()):
+        if key not in writes:
+            return cas(expected, writes, removes)
+        assert isinstance(writes, _ChunkWrites) and key in writes.chunks
+        assert writes[key] == payload
+        if not attempts:
+            Repo(store).gc(deep=True, min_age=0)
+            assert store.get(key) is None
+        applied = cas(expected, writes, removes)
+        attempts.append(applied)
+        return applied
+
+    monkeypatch.setattr(store, "cas_many", sweep_once)
+    wt["file"] = payload
+    wt.commit()
+    assert attempts == [False, True]
+    repo.gc(deep=True, min_age=0)
+    assert store.get(key) == payload
+    assert repo.snapshot(commit=wt.head)["file"] == payload
 
 
 class TestCasMany:

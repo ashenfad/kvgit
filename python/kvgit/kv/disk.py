@@ -10,7 +10,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from ..errors import StorageVersionError
-from .base import KVStore, prefix_upper_bound
+from .base import KVStore, _ChunkWrites, prefix_upper_bound
 
 DB_NAME = "kvgit.sqlite3"
 """The database file inside a ``Disk`` directory."""
@@ -163,9 +163,7 @@ class Disk(KVStore):
                 raise
 
     @staticmethod
-    def _rows(
-        db: sqlite3.Connection, sql: str, keys: list[str]
-    ) -> Iterator[tuple[str, bytes]]:
+    def _rows(db: sqlite3.Connection, sql: str, keys: list[str]) -> Iterator[tuple]:
         """``sql``'s rows for ``keys``, a batch of them per statement;
         ``sql`` holds one ``{}`` for the batch's placeholders."""
         for start in range(0, len(keys), _BATCH):
@@ -249,6 +247,11 @@ class Disk(KVStore):
             )
             if any(found.get(k) != v for k, v in expected.items()):
                 return False
+            if isinstance(writes, _ChunkWrites):
+                # BEGIN IMMEDIATE excludes other writers through commit.
+                rows = self._rows(db, "SELECT k FROM kv WHERE k IN ({})", writes.chunks)
+                present = {k for (k,) in rows}
+                writes = {k: v for k, v in writes.items() if k not in present}
             db.executemany(
                 "INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", writes.items()
             )

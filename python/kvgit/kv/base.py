@@ -26,6 +26,20 @@ def prefix_upper_bound(prefix: str) -> str | None:
     return stem[:-1] + chr(bumped)
 
 
+class _ChunkWrites(dict[str, bytes]):
+    """A commit batch with a hint for stores that can reuse immutable data.
+
+    The full mapping is always a valid cas_many write. A backend may
+    omit a chunk only if it protects the stored copy from deletion for
+    the rest of the same conditional transaction. Copying the mapping
+    to a plain dict simply drops the optimization.
+    """
+
+    def __init__(self, writes: dict[str, bytes], chunks: list[str]) -> None:
+        super().__init__(writes)
+        self.chunks = chunks
+
+
 class KVStore(ABC):
     """Key-value store operating on bytes only.
 
