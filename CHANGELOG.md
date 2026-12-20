@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Python worktrees, snapshots and namespaced views support `keys_with_prefix(*prefixes)`. Worktrees and snapshots reuse their in-memory key set for repeated queries without writing any new records.
+- Worktrees, snapshots and namespaced views support `keys_with_prefix(*prefixes)` in Python and `keysWithPrefix(...prefixes)` in TypeScript. Worktrees and snapshots reuse their in-memory key set for repeated queries without writing any new records. TypeScript's `Namespaced.keys()` and `descendantKeys()` use prefix ranges when available.
 
 ## [0.5.4] - 2026-12-19
 

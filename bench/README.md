@@ -28,6 +28,21 @@ every workload to check a script runs. Python's `--store disk` runs
 every workload on the `Disk` backend, in a temporary directory, where
 the rest run in memory.
 
+### TypeScript prefix queries
+
+After building the TypeScript package, run
+`node bench/kvgit_bench.mjs --only prefix --json prefix.json`. This
+opt-in benchmark compares `keys()` followed by a JavaScript filter with
+`keysWithPrefix()` on the same 100, 1,000 and 10,000-key stores. It
+alternates query order, checks equal results and disables the shared
+content cache. Each case records 11 samples after one warmup.
+
+`first` times a one-match listing on a fresh worktree, excluding open.
+`warm` and `warm100` select one and 100 matches on a held worktree.
+`namespace` compares direct children with and without the prefix hook.
+`pending` and `after` query a deletion and addition before and after
+commit. Warm samples average ten queries, excluding mutations and commits.
+
 ## Workloads
 
 Times are medians over the runs shown in `n`, in milliseconds; a

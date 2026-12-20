@@ -66,6 +66,39 @@ describe('Namespaced over a Worktree — nesting flattens', () => {
 })
 
 describe('Namespaced over a Worktree — keys vs descendantKeys', () => {
+  it('uses prefix ranges for direct and nested queries without listing the store', async () => {
+    const { wt } = await freshWorktree()
+    const ns = new Namespaced(new Namespaced(wt, 'a'), 'b')
+    for (const k of ['a/b/aa', 'a/b/ab', 'a/b/sub/x', 'a/beta/aa', 'a/c/aa']) wt.set(k, 1)
+    await wt.commit()
+    wt.keys = async () => {
+      throw new Error('full scan')
+    }
+    ns.set('new', 1)
+    await ns.delete('ab')
+    expect(await ns.keysWithPrefix('aa', 'a', 'sub')).toEqual(['aa'])
+    expect(await ns.keysWithPrefix()).toEqual([])
+    expect(await ns.keys()).toEqual(['aa', 'new'])
+    expect(await ns.descendantKeys()).toEqual(['aa', 'new', 'sub/x'])
+  })
+
+  it('still works with stores that only offer keys()', async () => {
+    const { wt } = await freshWorktree()
+    const ns = new Namespaced(
+      {
+        get: wt.get.bind(wt),
+        has: wt.has.bind(wt),
+        set: wt.set.bind(wt),
+        delete: wt.delete.bind(wt),
+        keys: async () => ['a/apple', 'a/ball', 'a/sub/x', 'ab/extra'],
+      },
+      'a',
+    )
+    expect(await ns.keysWithPrefix('ap', 'a')).toEqual(['apple'])
+    expect(await ns.keys()).toEqual(['apple', 'ball'])
+    expect(await ns.descendantKeys()).toEqual(['apple', 'ball', 'sub/x'])
+  })
+
   it('keys() returns only direct children, descendantKeys() returns all', async () => {
     const { wt } = await freshWorktree()
     const alice = new Namespaced(wt, 'alice')
