@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/core", "crates/py", "crates/wasm"]
 
 [workspace.package]
-version = "0.5.7"
+version = "0.5.8"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/ashenfad/kvgit"

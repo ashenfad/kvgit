@@ -24,6 +24,10 @@ from typing import Any, Protocol, runtime_checkable
 class ChunkSink(Protocol):
     """Encoder-side: emit a chunk, get back a content-addressed reference.
 
+    During a worktree commit the supplied sink also exposes
+    ``current_key``, the top-level key for this encoder call. Treat it
+    as read-only. Standalone sinks need only provide ``put``.
+
     Implementations hash the data once and cache the hash. Re-emitting
     the same bytes within an encode session must short-circuit to the
     same reference without rehashing — this matters for codecs that

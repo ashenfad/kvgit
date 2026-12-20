@@ -813,6 +813,13 @@ class Codec(Protocol):
 
 `ChunkSink.put(data) -> str` registers a chunk and returns its content-addressed reference. `ChunkReader.get(ref) -> bytes` and `get_many(refs)` fetch chunks during decode.
 
+During a worktree commit, kvgit supplies a sink with a `current_key`
+attribute. In `encoder(value, sink)`, read `sink.current_key` to choose
+an encoding based on the top-level worktree key. Treat it as read-only.
+It resets to `None` when the call ends, even if the encoder raises.
+Each encoded value must remain decodable without the key. Custom sinks
+used outside worktree commits only need to implement `put`.
+
 ### Storage layout (chunks)
 
 Chunks, which arrived in v3, are stored as:
