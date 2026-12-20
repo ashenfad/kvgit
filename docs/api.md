@@ -744,6 +744,20 @@ sharing. Ordinary pickles remain readable. Every process reading a value
 written with this codec needs `AppendBytesCodec` registered, including when
 reading historical snapshots.
 
+When you read several files, use `worktree.get_many(*keys)` or
+`snapshot.get_many(*keys)`. With the decoder from `compose(AppendBytesCodec())`,
+these calls fetch chunks across files in groups. A shared chunk is fetched
+once per group, and each file still counts its full decoded size toward
+the worktree value cache. This also works when a reader uses this decoder
+with a plain pickle encoder.
+
+Each group prefetches at most 128 distinct chunks (32 MiB at the maximum
+chunk size). A file with more references than that uses its usual single
+chunk lookup. The limit covers temporary prefetched payloads, excluding
+the encoded blobs and the returned values. There is no persistent chunk
+cache. Raw snapshots fetch only blobs. Other codec combinations keep
+their existing read behavior because their chunk sizes can be unbounded.
+
 ### `scientific() -> (encoder, decoder)`
 
 One-liner shortcut: compose the numpy codec (which transparently handles pandas DataFrames via their pickle path). Equivalent to `compose(NumpyCodec())`. Raises `ImportError` if numpy is not installed.

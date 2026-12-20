@@ -20,7 +20,7 @@ repository detects the extended arity automatically.
 
 from __future__ import annotations
 
-from .append import AppendBytesCodec
+from .append import _BLOCK, AppendBytesCodec
 from .base import ChunkReader, ChunkSink, Codec
 from .pickler import (
     ChunkingPickler,
@@ -48,6 +48,11 @@ def compose(*codecs: Codec):
 
     def decoder(blob, reader):
         return _decode(blob, reader, codec_list)
+
+    # Only this composition guarantees a bound on every chunk. The
+    # decoder also travels independently of the encoder during upgrades.
+    if len(codecs) == 1 and type(codecs[0]) is AppendBytesCodec:
+        decoder._max_chunk_bytes = _BLOCK
 
     return encoder, decoder
 

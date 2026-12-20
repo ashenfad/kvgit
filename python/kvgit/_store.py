@@ -215,6 +215,21 @@ def blob_key(value: bytes) -> str:
 logger = logging.getLogger("kvgit")
 
 
+def _read_blobs(
+    store: KVStore, rows: list, chunks: dict[str, list[str]] | None = None
+) -> dict[str, bytes]:
+    """Read shared blobs once, retaining optional chunk hints from wt_lookup."""
+    wanted: dict[str, list[str]] = {}
+    for key, (blob, _size, refs) in rows:
+        wanted.setdefault(blob, []).append(key)
+        if chunks is not None and refs:
+            chunks[key] = refs
+    if not wanted:
+        return {}
+    found = store.get_many(wanted.keys())
+    return {key: raw for blob, raw in found.items() for key in wanted[blob]}
+
+
 def _on_tree(
     tree: Any,
     op: str,

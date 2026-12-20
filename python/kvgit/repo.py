@@ -515,18 +515,11 @@ class Snapshot(Mapping[str, Any]):
             self._tree = tree
         return _kv._on_tree(self._tree, op, self._repo._store, **args)
 
-    def _raw_many(self, keys: tuple[str, ...]) -> dict[str, bytes]:
-        # Keys holding equal bytes share one blob, which answers for
-        # every key that points at it.
-        wanted: dict[str, list[str]] = {}
-        for key, (blob, _size, _chunks) in self._on_tree(
-            "wt_lookup", keys=list(dict.fromkeys(keys))
-        ):
-            wanted.setdefault(blob, []).append(key)
-        if not wanted:
-            return {}
-        found = self._repo._store.get_many(wanted.keys())
-        return {key: raw for blob, raw in found.items() for key in wanted[blob]}
+    def _raw_many(
+        self, keys: tuple[str, ...], chunks: dict[str, list[str]] | None = None
+    ) -> dict[str, bytes]:
+        rows = self._on_tree("wt_lookup", keys=list(dict.fromkeys(keys)))
+        return _kv._read_blobs(self._repo._store, rows, chunks)
 
     def __getitem__(self, key: str) -> Any:
         found = self._raw_many((key,))
@@ -536,8 +529,12 @@ class Snapshot(Mapping[str, Any]):
 
     def get_many(self, *keys: str) -> dict[str, Any]:
         """The decoded values of the given keys that exist here."""
-        decode = self._repo._codec.decode
-        return {key: decode(raw) for key, raw in self._raw_many(keys).items()}
+        codec = self._repo._codec
+        chunks = {} if codec.batch_limit else None
+        blobs = self._raw_many(keys, chunks)
+        if not chunks:
+            return {key: codec.decode(raw) for key, raw in blobs.items()}
+        return {key: value for key, value, _ in codec.decode_many(blobs, chunks)}
 
     def keys_with_prefix(self, *prefixes: str) -> list[str]:
         """Sorted keys matching any prefix, pinned to this snapshot."""
