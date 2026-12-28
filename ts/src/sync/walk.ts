@@ -18,7 +18,7 @@
 
 import { PyFloat } from '../pyjson'
 import type { KVStore, WireCommit } from '../types'
-import { streamCore } from '../versioned/drive'
+import { missingValue, streamCore } from '../versioned/drive'
 import { loadsExact } from '../versioned/layout'
 
 export interface WalkDeltaOptions {
@@ -67,7 +67,7 @@ export async function* walkDelta(
     const updates = new Map<string, Uint8Array>()
     for (const [key, blob] of walked.updates) {
       const bytes = blobs.get(blob)
-      if (bytes === undefined) throw new Error(`walkDelta: blob missing for ${blob}`)
+      if (bytes === undefined) throw missingValue(key)
       updates.set(key, bytes)
     }
     // As recorded, so they re-encode to the bytes that were hashed.

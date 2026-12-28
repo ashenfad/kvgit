@@ -19,6 +19,7 @@ import {
   GcBusy,
   IntegrityError,
   MergeConflict,
+  MissingContentError,
   StorageVersionError,
   TagExistsError,
   UnknownBranchError,
@@ -438,6 +439,11 @@ async function perform(
   }
 }
 
+/** The error for a key a commit holds whose value the store lacks. */
+export function missingValue(key: string): MissingContentError {
+  return new MissingContentError(`the value of '${key}' is missing from the store`)
+}
+
 /** Run each merge function asked for on its key's three sides. */
 async function merge(
   asks: Array<[number, string, ...(string | null)[]]>,
@@ -448,7 +454,12 @@ async function merge(
   const values = blobs.size > 0 ? await env.store.getMany([...blobs] as string[]) : new Map()
   const answers: unknown[] = []
   for (const [rule, key, ...sides] of asks) {
-    const [old, ours, theirs] = sides.map((b) => (b === null ? null : (values.get(b) ?? null)))
+    const [old, ours, theirs] = sides.map((b) => {
+      if (b === null) return null
+      const value = values.get(b)
+      if (value === undefined) throw missingValue(key)
+      return value
+    })
     let result: Uint8Array | MergeChoice
     try {
       const fn = env.mergeFns?.[rule] as BytesMergeFn
@@ -481,6 +492,8 @@ function toError(f: Failure, causes: Map<string, unknown>): Error {
       return new UnknownTagError(f.tag as string)
     case 'unknown_commit':
       return new UnknownCommitError(f.commit as string)
+    case 'missing_content':
+      return new MissingContentError(f.message)
     case 'branch_exists':
       return new BranchExistsError(f.branch as string)
     case 'tag_exists':

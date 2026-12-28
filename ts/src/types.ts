@@ -17,6 +17,7 @@ export {
   IntegrityError,
   KvgitError,
   MergeConflict,
+  MissingContentError,
   StorageVersionError,
   TagExistsError,
   UnknownBranchError,

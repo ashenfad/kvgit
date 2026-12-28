@@ -87,6 +87,13 @@ class UnknownCommitError(KvgitError):
     """Raised for a commit that is not in the store."""
 
 
+class MissingContentError(KvgitError):
+    """Raised for a commit that is in the store when something it held is
+    not: a tree node or a value is gone. A read, listing, diff or merge
+    that needs it raises this rather than answer as if it were absent,
+    and no branch or tag can be put at the commit. Nothing is written."""
+
+
 class BranchExistsError(KvgitError):
     """Raised when creating a branch under a name already taken."""
 

@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
 from . import _core
-from ._drive import drive
+from ._drive import drive, missing_value
 from ._store import _call, _new_lease_owner, _stream, blob_key
 from .errors import BranchExistsError
 from .kv.base import KVStore
@@ -143,13 +143,14 @@ def walk_delta(
     Raises:
         UnknownCommitError: if the store lacks a commit on ``want``'s
             side, since a partial history can't be sent.
+        MissingContentError: if it lacks something one of them held.
     """
     for walked in _stream("wire_walk", store, want=want, have=list(have)):
         blobs = dict(store.get_many([blob for _, blob in walked["updates"]]))
         updates = {}
         for key, blob in walked["updates"]:
             if blob not in blobs:
-                raise KeyError(f"walk_delta: blob missing for {blob}")
+                raise missing_value(key)
             updates[key] = blobs[blob]
         recorded = walked["time"]
         info = walked["info"]

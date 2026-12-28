@@ -37,6 +37,9 @@ pub enum Error {
     UnknownTag { tag: String },
     /// No commit has this hash in the store.
     UnknownCommit { commit: String },
+    /// A commit is in the store, but not all of what it held: a tree
+    /// node or a value it needs is gone.
+    MissingContent(String),
     /// A branch of this name exists.
     BranchExists { branch: String },
     /// A tag of this name exists.
@@ -85,6 +88,7 @@ impl Error {
             Error::CorruptHead { .. } => "corrupt_head",
             Error::UnknownTag { .. } => "unknown_tag",
             Error::UnknownCommit { .. } => "unknown_commit",
+            Error::MissingContent(_) => "missing_content",
             Error::BranchExists { .. } => "branch_exists",
             Error::TagExists { .. } => "tag_exists",
             Error::Concurrency(_) => "concurrency",
@@ -146,6 +150,7 @@ impl fmt::Display for Error {
             Error::TagExists { tag } => write!(f, "Tag '{tag}' already exists"),
             Error::Concurrency(message)
             | Error::Malformed(message)
+            | Error::MissingContent(message)
             | Error::Invalid(message)
             | Error::GcBusy(message)
             | Error::StorageVersion(message)
@@ -169,6 +174,7 @@ impl From<TreeError> for Error {
     fn from(e: TreeError) -> Error {
         match e {
             TreeError::Host => Error::Host,
+            TreeError::Missing { .. } => Error::MissingContent(e.to_string()),
             other => Error::Malformed(other.to_string()),
         }
     }

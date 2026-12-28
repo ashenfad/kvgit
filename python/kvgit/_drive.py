@@ -20,6 +20,7 @@ from .errors import (
     GcBusy,
     IntegrityError,
     MergeConflict,
+    MissingContentError,
     StorageVersionError,
     TagExistsError,
     UnknownBranchError,
@@ -175,6 +176,10 @@ def _merge(
     """Run each merge function asked for on its key's three sides."""
     blobs = {b for _, _, *sides in asks for b in sides if b is not None}
     values = _read(store, list(blobs), held) if blobs else {}
+    for _, key, *sides in asks:
+        for b in sides:
+            if b is not None and b not in values:
+                raise missing_value(key)
     answers: list[Any] = []
     for rule, key, *sides in asks:
         old, ours, theirs = (None if b is None else values.get(b) for b in sides)
@@ -195,11 +200,17 @@ def _merge(
     return answers
 
 
+def missing_value(key: str) -> MissingContentError:
+    """The error for a key a commit holds whose value the store lacks."""
+    return MissingContentError(f"the value of {key!r} is missing from the store")
+
+
 _ERRORS: dict[str, Callable[[str], Exception]] = {
     "unknown_branch": UnknownBranchError,
     "corrupt_head": CorruptHeadError,
     "unknown_tag": UnknownTagError,
     "unknown_commit": UnknownCommitError,
+    "missing_content": MissingContentError,
     "branch_exists": BranchExistsError,
     "tag_exists": TagExistsError,
     "concurrency": ConcurrencyError,

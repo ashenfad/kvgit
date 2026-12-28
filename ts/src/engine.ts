@@ -18,7 +18,7 @@ import {
   type MergeResult,
   type PostCheck,
 } from './types'
-import { type Committed, callCore, driveCommit } from './versioned/drive'
+import { type Committed, callCore, driveCommit, missingValue } from './versioned/drive'
 import { type CorruptHeadRecoverer, resolveHead } from './versioned/kv'
 import { BRANCH_HEAD, EMPTY_HASH, blobKey } from './versioned/layout'
 import { rejectReservedBranch } from './versioned/refs'
@@ -185,8 +185,11 @@ export class Engine {
     }
     const out = new Map<string, Uint8Array>()
     if (byBlob.size === 0) return out
-    for (const [blob, raw] of await this.store.getMany(byBlob.keys())) {
-      for (const key of byBlob.get(blob) ?? []) out.set(key, raw)
+    const values = await this.store.getMany(byBlob.keys())
+    for (const [blob, at] of byBlob) {
+      const raw = values.get(blob)
+      if (raw === undefined) throw missingValue(at[0] as string)
+      for (const key of at) out.set(key, raw)
     }
     return out
   }

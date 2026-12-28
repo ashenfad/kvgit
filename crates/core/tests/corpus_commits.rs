@@ -1161,6 +1161,7 @@ fn error_name(e: &Error) -> String {
         Error::CorruptHead { .. } => "CorruptHeadError",
         Error::UnknownTag { .. } => "UnknownTagError",
         Error::UnknownCommit { .. } => "UnknownCommitError",
+        Error::MissingContent(_) => "MissingContentError",
         Error::BranchExists { .. } => "BranchExistsError",
         Error::TagExists { .. } => "TagExistsError",
         Error::Concurrency(_) => "ConcurrencyError",

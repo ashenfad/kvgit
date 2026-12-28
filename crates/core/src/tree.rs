@@ -10,9 +10,11 @@
 //!
 //! Each operation is an `async fn` that reads nodes through [`Io`], one
 //! batched read per tree level, and is driven by a [`Machine`]. A node
-//! the store lacks reads as absent where Python kvgit treats it so: a
-//! lookup misses, a walk skips it, a diff takes it for empty, an insert
-//! below it starts a fresh leaf.
+//! the store lacks fails the operation that needs it with
+//! [`TreeError::Missing`]: read as empty, a tree whose nodes are gone
+//! would look like one that holds nothing, and restoring or merging it
+//! would remove every key. Only what a sweep uses, [`walk_many`] and
+//! [`beyond_many`], and [`diff_whole`], which says so, go on without it.
 //!
 //! [`Machine`]: crate::machine::Machine
 
@@ -166,6 +168,8 @@ pub enum TreeError {
     Malformed { hash: String, why: String },
     /// A shape no tree can have: one whose leaves hold nothing.
     BadShape,
+    /// The store lacks a node the operation needs.
+    Missing { hash: String },
     /// The host failed a read; it holds the reason.
     Host,
 }
@@ -175,6 +179,10 @@ impl std::fmt::Display for TreeError {
         match self {
             TreeError::Malformed { hash, why } => write!(f, "malformed tree node {hash}: {why}"),
             TreeError::BadShape => write!(f, "bucket_max must be at least 1"),
+            TreeError::Missing { hash } => write!(
+                f,
+                "tree node {hash} is missing from the store, so what the commit held can't be read"
+            ),
             TreeError::Host => write!(f, "the host failed a read"),
         }
     }
@@ -455,8 +463,19 @@ impl Nodes {
     }
 }
 
-/// A node this step needs but hasn't read: read these, then retry.
-struct Need(Vec<String>);
+/// Why a step of an update stopped.
+enum Stop {
+    /// It needs nodes it hasn't read: read these, then retry.
+    Need(Vec<String>),
+    /// It needs a node the store lacks.
+    Missing(String),
+}
+
+fn missing(hash: &str) -> TreeError {
+    TreeError::Missing {
+        hash: hash.to_string(),
+    }
+}
 
 // --- Reads ---
 
@@ -489,7 +508,7 @@ pub async fn get_many(
                         waiting.push((key, kh, at, depth));
                         break;
                     }
-                    Found::Missing => break,
+                    Found::Missing => return Err(missing(&at)),
                     Found::Node(node) => match node.as_ref() {
                         Node::Leaf(items) => {
                             if let Some(encoded) = items.get(&key) {
@@ -527,12 +546,19 @@ pub async fn walk(
     root: String,
     skip: impl Fn(&str) -> bool,
 ) -> Result<(Vec<(String, Vec<u8>)>, Vec<String>), TreeError> {
-    walk_many(io, shape, vec![root], skip).await
+    let mut items = Vec::new();
+    let visited = walk_leaves(io, shape, vec![root], skip, Gaps::Fail, |k, v| {
+        items.push((k.to_string(), decode_value(k, v)?));
+        Ok(())
+    })
+    .await?;
+    Ok((items, visited))
 }
 
 /// [`walk`] over several trees at once: every level of all of them in
 /// one read, each node once however many trees share it. A key two
-/// trees hold is listed for each.
+/// trees hold is listed for each. A node the store lacks is skipped,
+/// with everything under it: a sweep marks what is there.
 pub async fn walk_many(
     io: Io,
     shape: Shape,
@@ -540,7 +566,7 @@ pub async fn walk_many(
     skip: impl Fn(&str) -> bool,
 ) -> Result<(Vec<(String, Vec<u8>)>, Vec<String>), TreeError> {
     let mut items = Vec::new();
-    let visited = walk_leaves(io, shape, roots, skip, |k, v| {
+    let visited = walk_leaves(io, shape, roots, skip, Gaps::Skip, |k, v| {
         items.push((k.to_string(), decode_value(k, v)?));
         Ok(())
     })
@@ -556,6 +582,7 @@ pub async fn keys(io: Io, shape: Shape, root: String) -> Result<Vec<String>, Tre
         shape,
         vec![root],
         |_| false,
+        Gaps::Fail,
         |k, _| {
             keys.push(k.to_string());
             Ok(())
@@ -565,6 +592,13 @@ pub async fn keys(io: Io, shape: Shape, root: String) -> Result<Vec<String>, Tre
     Ok(keys)
 }
 
+/// What a walk does at a node the store lacks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gaps {
+    Fail,
+    Skip,
+}
+
 /// Walk the tree a level at a time, handing each leaf entry (key and
 /// encoded value) to `each`; the hashes of the nodes walked.
 async fn walk_leaves(
@@ -572,6 +606,7 @@ async fn walk_leaves(
     shape: Shape,
     roots: Vec<String>,
     skip: impl Fn(&str) -> bool,
+    gaps: Gaps,
     mut each: impl FnMut(&str, &str) -> Result<(), TreeError>,
 ) -> Result<Vec<String>, TreeError> {
     let mut nodes = Nodes::new(io, shape, HashMap::new())?;
@@ -590,6 +625,9 @@ async fn walk_leaves(
                 continue;
             }
             let Found::Node(node) = nodes.find(&hash) else {
+                if gaps == Gaps::Fail {
+                    return Err(missing(&hash));
+                }
                 continue;
             };
             visited.push(hash);
@@ -628,7 +666,10 @@ enum Side {
 /// subtrees are never read, so the cost follows the size of the change;
 /// both trees are read a level at a time.
 pub async fn diff(io: Io, shape: Shape, a: String, b: String) -> Result<TreeDiff, TreeError> {
-    Ok(diff_noting_missing(io, shape, a, b).await?.0)
+    match diff_noting_missing(io, shape, a, b).await? {
+        (diff, None) => Ok(diff),
+        (_, Some(hash)) => Err(TreeError::Missing { hash }),
+    }
 }
 
 /// What changed from `a` to `b`, or `None` if the store lacks a node of
@@ -640,18 +681,19 @@ pub async fn diff_whole(
     b: String,
 ) -> Result<Option<TreeDiff>, TreeError> {
     let (diff, missing) = diff_noting_missing(io, shape, a, b).await?;
-    Ok((!missing).then_some(diff))
+    Ok(missing.is_none().then_some(diff))
 }
 
+/// The diff, and the first node it reached that the store lacks.
 async fn diff_noting_missing(
     io: Io,
     shape: Shape,
     a: String,
     b: String,
-) -> Result<(TreeDiff, bool), TreeError> {
+) -> Result<(TreeDiff, Option<String>), TreeError> {
     let mut nodes = Nodes::new(io, shape, HashMap::new())?;
     let mut out = TreeDiff::default();
-    let mut missing = false;
+    let mut missing = None;
     let mut level: Vec<(Side, Side, usize)> = if a == b {
         vec![]
     } else {
@@ -724,7 +766,7 @@ pub async fn beyond_many(
     pairs: Vec<(String, String)>,
 ) -> Result<Vec<Option<Beyond>>, TreeError> {
     let mut nodes = Nodes::new(io, shape, HashMap::new())?;
-    let mut out: Vec<(Beyond, bool)> = vec![Default::default(); pairs.len()];
+    let mut out: Vec<(Beyond, Option<String>)> = vec![Default::default(); pairs.len()];
     let mut level: Vec<(usize, Side, Side, usize)> = pairs
         .into_iter()
         .enumerate()
@@ -750,7 +792,7 @@ pub async fn beyond_many(
             {
                 held.push(hash.clone());
             }
-            let a_node = side_node(&nodes, a, &mut false);
+            let a_node = side_node(&nodes, a, &mut None);
             let b_node = side_node(&nodes, b, missing);
             match (&a_node, &b_node) {
                 (Node::Leaf(a_items), Node::Leaf(b_items)) => {
@@ -780,19 +822,19 @@ pub async fn beyond_many(
     }
     Ok(out
         .into_iter()
-        .map(|(beyond, missing)| (!missing).then_some(beyond))
+        .map(|(beyond, missing)| missing.is_none().then_some(beyond))
         .collect())
 }
 
-/// A side's node; one the store lacks reads as empty, and sets
-/// `missing`.
-fn side_node(nodes: &Nodes, side: Side, missing: &mut bool) -> Node {
+/// A side's node; one the store lacks reads as empty, and is named in
+/// `missing` if it is the first.
+fn side_node(nodes: &Nodes, side: Side, missing: &mut Option<String>) -> Node {
     match side {
         Side::Items(items) => Node::Leaf(items),
         Side::Hash(hash) => match nodes.find(&hash) {
             Found::Node(node) => node.as_ref().clone(),
             _ => {
-                *missing = true;
+                missing.get_or_insert(hash);
                 Node::empty()
             }
         },
@@ -885,7 +927,8 @@ pub async fn update(
             };
             match attempt {
                 Ok(root) => break root,
-                Err(Need(hashes)) => nodes.fetch(&hashes).await?,
+                Err(Stop::Need(hashes)) => nodes.fetch(&hashes).await?,
+                Err(Stop::Missing(hash)) => return Err(TreeError::Missing { hash }),
             }
         };
     }
@@ -897,7 +940,8 @@ pub async fn update(
         current = loop {
             match delete_at(&mut nodes, &current, 0, &kh, key) {
                 Ok(root) => break root.unwrap_or_else(|| EMPTY_HASH.clone()),
-                Err(Need(hashes)) => nodes.fetch(&hashes).await?,
+                Err(Stop::Need(hashes)) => nodes.fetch(&hashes).await?,
+                Err(Stop::Missing(hash)) => return Err(TreeError::Missing { hash }),
             }
         };
     }
@@ -913,11 +957,11 @@ pub async fn update(
     })
 }
 
-fn found_or_need(nodes: &Nodes, hash: &str) -> Result<Option<Arc<Node>>, Need> {
+fn found_or_need(nodes: &Nodes, hash: &str) -> Result<Arc<Node>, Stop> {
     match nodes.find(hash) {
-        Found::Node(node) => Ok(Some(node)),
-        Found::Missing => Ok(None),
-        Found::Unknown => Err(Need(vec![hash.to_string()])),
+        Found::Node(node) => Ok(node),
+        Found::Missing => Err(Stop::Missing(hash.to_string())),
+        Found::Unknown => Err(Stop::Need(vec![hash.to_string()])),
     }
 }
 
@@ -928,11 +972,8 @@ fn insert_at(
     kh: &str,
     key: &str,
     encoded: &str,
-) -> Result<String, Need> {
-    let Some(node) = found_or_need(nodes, hash)? else {
-        // A dangling reference: the entry starts a leaf of its own.
-        return Ok(nodes.leaf(BTreeMap::from([(key.to_string(), encoded.to_string())])));
-    };
+) -> Result<String, Stop> {
+    let node = found_or_need(nodes, hash)?;
     match node.as_ref() {
         Node::Leaf(items) => {
             if items.get(key).map(String::as_str) == Some(encoded) {
@@ -1006,10 +1047,8 @@ fn delete_at(
     depth: usize,
     kh: &str,
     key: &str,
-) -> Result<Option<String>, Need> {
-    let Some(node) = found_or_need(nodes, hash)? else {
-        return Ok(Some(hash.to_string()));
-    };
+) -> Result<Option<String>, Stop> {
+    let node = found_or_need(nodes, hash)?;
     match node.as_ref() {
         Node::Leaf(items) => {
             if !items.contains_key(key) {
@@ -1054,22 +1093,28 @@ fn delete_at(
     }
 }
 
+/// The leaf a branch with these children would be, if they are all
+/// leaves that fit in one. A child the store lacks fails it unless
+/// another already settles that they don't: the shape of the tree
+/// depends on what that child held.
 fn collapse(
     nodes: &mut Nodes,
     children: &BTreeMap<String, String>,
-) -> Result<Option<String>, Need> {
+) -> Result<Option<String>, Stop> {
     let unknown: Vec<String> = children
         .values()
         .filter(|h| !nodes.known(h))
         .cloned()
         .collect();
     if !unknown.is_empty() {
-        return Err(Need(unknown));
+        return Err(Stop::Need(unknown));
     }
     let mut merged: BTreeMap<String, String> = BTreeMap::new();
+    let mut gone = None;
     for child in children.values() {
         let Found::Node(node) = nodes.find(child) else {
-            return Ok(None);
+            gone = Some(child.clone());
+            continue;
         };
         let Node::Leaf(items) = node.as_ref() else {
             return Ok(None);
@@ -1081,7 +1126,10 @@ fn collapse(
             }
         }
     }
-    Ok(Some(nodes.leaf(merged)))
+    match gone {
+        Some(hash) => Err(Stop::Missing(hash)),
+        None => Ok(Some(nodes.leaf(merged))),
+    }
 }
 
 /// Read every stored node on the paths from `root` to the keys an
@@ -1355,26 +1403,6 @@ mod tests {
             .unwrap();
         assert!(items.len() < 20 && items.iter().any(|(k, _)| k == "key/0"));
         assert!(!nodes.is_empty());
-    }
-
-    #[test]
-    fn a_missing_node_reads_as_absent() {
-        let store = Store::default();
-        let all = keys(20);
-        let pairs: Vec<(&str, &str)> = all.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        let root = store.update(&EMPTY_HASH, &pairs, &[]);
-        let victim = store
-            .data
-            .borrow()
-            .keys()
-            .find(|k| !k.ends_with(&root))
-            .cloned()
-            .unwrap();
-        store.data.borrow_mut().remove(&victim);
-        assert!(store.items(&root).len() < 20);
-        // An insert under the hole starts again from a leaf.
-        let after = store.update(&root, &[("key/0", "again")], &[]);
-        assert!(!store.items(&after).is_empty());
     }
 
     #[test]

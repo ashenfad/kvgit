@@ -160,7 +160,8 @@ for await (const c of repo.log({ branch: 'main' })) console.log(c.hash, c.info)
   parents' generations, so the search for two tips that forked
   recently reads a few records whatever the history below.
 - Errors derive from `KvgitError`: `UnknownBranchError`,
-  `UnknownTagError`, `UnknownCommitError`, `BranchExistsError`,
+  `UnknownTagError`, `UnknownCommitError`, `MissingContentError`
+  (something a commit held is gone), `BranchExistsError`,
   `TagExistsError`, `CorruptHeadError`, `StorageVersionError`,
   `IntegrityError`, `MergeConflict`, `GcBusy`, `ConcurrencyError` and
   its subclass `BranchMovedError`.
