@@ -7,6 +7,7 @@
 //! namespace, so a branch can never pass for a tag, or move one.
 
 use crate::error::Error;
+use crate::expire::unexpired_root;
 use crate::head::{Notes, Resolved, head_of};
 use crate::json::Value;
 use crate::layout::{
@@ -101,19 +102,23 @@ async fn root_commit_writes(io: &Io) -> Result<Vec<(String, Write)>, Error> {
 }
 
 /// Whether commit `target` is in the store for a head to name. One that
-/// is, but whose tree's root node is gone, fails: the head would name a
-/// commit nothing can be read from.
+/// is, but has expired or lost its tree's root node, fails: the head
+/// would name a commit nothing can be read from.
 pub async fn can_name(io: &Io, target: &str) -> Result<bool, Error> {
-    let Some(raw) = io.get_one(&commit_root(target)).await? else {
+    let Some(raw) = unexpired_root(io, target).await? else {
         return Ok(false);
     };
     match loads_str(&raw) {
         Some(root)
             if root != *EMPTY_HASH && io.get_one(&keyset_node_key(&root)).await?.is_none() =>
         {
-            Err(Error::MissingContent(format!(
-                "what commit {target} held is missing from the store, so nothing can be put at it"
-            )))
+            // Unless a sweep took the commit between the two reads.
+            match unexpired_root(io, target).await? {
+                None => Ok(false),
+                Some(_) => Err(Error::MissingContent(format!(
+                    "what commit {target} held is missing from the store, so nothing can be put at it"
+                ))),
+            }
         }
         _ => Ok(true),
     }
@@ -400,9 +405,10 @@ pub async fn resolve_ref(
     }
 }
 
-/// `commit` and its root as stored, if it is in the store.
+/// `commit` and its root as stored, if it is in the store and hasn't
+/// expired.
 async fn present(io: &Io, commit: String) -> Result<Resolved, Error> {
-    match io.get_one(&commit_root(&commit)).await? {
+    match unexpired_root(io, &commit).await? {
         Some(raw) => Ok(Resolved {
             root: loads_str(&raw),
             commit,

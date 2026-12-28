@@ -7,6 +7,7 @@ pub mod base64;
 pub mod cache;
 pub mod commit;
 pub mod error;
+pub mod expire;
 pub mod gc;
 pub mod hash;
 pub mod head;

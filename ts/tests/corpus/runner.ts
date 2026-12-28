@@ -805,6 +805,14 @@ export class Run {
     return this.repo(step).mergeBase(this.arg<string>(step.a), this.arg<string>(step.b))
   }
 
+  async op_expire(step: Step): Promise<number> {
+    return this.repo(step).expire({
+      olderThan: step.older_than as number,
+      keep: ((step.keep as string[] | undefined) ?? []).map((c) => this.arg<string>(c)),
+      minAge: (step.min_age as number | undefined) ?? 3600,
+    })
+  }
+
   async op_gc(step: Step): Promise<number> {
     return this.repo(step).gc({
       minAge: (step.min_age as number | undefined) ?? 3600,

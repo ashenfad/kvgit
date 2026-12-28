@@ -6,6 +6,7 @@
 use crate::ancestry;
 use crate::base64;
 use crate::error::Error;
+use crate::expire::{Expire, unexpired_root};
 use crate::gc::{self, Gc};
 use crate::head::{self, Notes, Resolved};
 use crate::history;
@@ -100,6 +101,8 @@ pub type Op = Machine<Done<Out>>;
 ///   with `stamp`, stamp a fresh one. Null.
 /// - `gc {min_age, deep, wait, lease_ttl, piece_keys?}`: the number of commits swept,
 ///   after the same check, which stamps nothing.
+/// - `expire {older_than, keep, min_age, wait, lease_ttl, piece_keys?}`:
+///   the number of commits whose contents expired, after the same check.
 /// - `reset_branch {name, target}`: whether the branch moved; false when
 ///   `target` isn't in the store.
 ///
@@ -153,6 +156,7 @@ pub const NAMES: &[&str] = &[
     "wire_replay",
     "check_version",
     "gc",
+    "expire",
     "reset_branch",
     "wt_lookup",
     "wt_contains",
@@ -287,9 +291,9 @@ fn number(args: &Value, name: &str) -> Result<Option<u64>, Error> {
     }
 }
 
-/// The keyset root of a commit that must be in the store.
+/// The keyset root of a commit that must be in the store, unexpired.
 async fn root_of(io: &Io, commit: &str) -> Result<String, Error> {
-    match io.get_one(&commit_root(commit)).await? {
+    match unexpired_root(io, commit).await? {
         Some(raw) => Ok(loads_str(&raw).unwrap_or_else(|| crate::layout::EMPTY_HASH.clone())),
         None => Err(Error::UnknownCommit {
             commit: commit.to_string(),
@@ -537,8 +541,13 @@ async fn run(io: &Io, name: &str, args: &Value, notes: &mut Notes) -> Result<Val
         "merge_base" => {
             let (a, b) = (text(args, "a")?, text(args, "b")?);
             if flag(args, "check")? {
-                root_of(io, a).await?;
-                root_of(io, b).await?;
+                for commit in [a, b] {
+                    if io.get_one(&commit_root(commit)).await?.is_none() {
+                        return Err(Error::UnknownCommit {
+                            commit: commit.to_string(),
+                        });
+                    }
+                }
             }
             let mut known = HashMap::new();
             let base = history::merge_base(io, a, b, &mut known).await?;
@@ -766,14 +775,22 @@ async fn run(io: &Io, name: &str, args: &Value, notes: &mut Notes) -> Result<Val
             version::check(io, flag(args, "stamp")?).await?;
             Value::Null
         }
-        "gc" => {
+        "gc" | "expire" => {
             // Before the lease, not after: a store this code must not
             // touch comes out of the call untouched, where taking the
             // lease and then failing would leave a record behind.
             version::check(io, false).await?;
             let sweep = Gc {
                 min_age: seconds(args, "min_age")?,
-                deep: flag(args, "deep")?,
+                deep: name == "gc" && flag(args, "deep")?,
+                expire: if name == "gc" {
+                    None
+                } else {
+                    Some(Expire {
+                        older_than: seconds(args, "older_than")?,
+                        keep: texts(args, "keep")?,
+                    })
+                },
                 wait: flag(args, "wait")?,
                 lease_ttl: seconds(args, "lease_ttl")?,
                 piece_keys: match args.get("piece_keys") {
@@ -781,7 +798,12 @@ async fn run(io: &Io, name: &str, args: &Value, notes: &mut Notes) -> Result<Val
                     Some(_) => number(args, "piece_keys")?.map(|n| n.max(1) as usize),
                 },
             };
-            Value::Int(gc::gc(io, keyset::shape(), &sweep, notes).await? as i64)
+            let swept = gc::gc(io, keyset::shape(), &sweep, notes).await?;
+            Value::Int(if name == "gc" {
+                swept.removed
+            } else {
+                swept.expired
+            } as i64)
         }
         _ => unreachable!("checked against NAMES"),
     })

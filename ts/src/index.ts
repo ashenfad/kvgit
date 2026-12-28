@@ -77,6 +77,6 @@ export {
 export { mergeBase } from './versioned/kv'
 export { ancestryDelta, isAncestor } from './versioned/ancestry'
 export type { TagInfo } from './versioned/refs'
-export { type GcOptions, gcStore } from './versioned/kv'
+export { type ExpireOptions, expireStore, type GcOptions, gcStore } from './versioned/kv'
 export { watchGcWaits } from './versioned/drive'
 export { GC_LEASE_TTL, IN_FLIGHT_TTL } from './versioned/lease'

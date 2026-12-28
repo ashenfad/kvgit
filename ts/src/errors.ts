@@ -118,6 +118,20 @@ export class MissingContentError extends KvgitError {
   override readonly name: string = 'MissingContentError'
 }
 
+/**
+ * A commit's contents have expired: the store keeps its records, and
+ * `repo.expire` took what it held.
+ */
+export class ExpiredCommitError extends MissingContentError {
+  override readonly name: string = 'ExpiredCommitError'
+  readonly commit: string
+
+  constructor(commit: string) {
+    super(`The contents of commit '${commit}' have expired`)
+    this.commit = commit
+  }
+}
+
 /** Creating a branch under a name already taken. */
 export class BranchExistsError extends KvgitError {
   override readonly name: string = 'BranchExistsError'

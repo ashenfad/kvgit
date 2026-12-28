@@ -13,6 +13,7 @@ export {
   BranchMovedError,
   ConcurrencyError,
   CorruptHeadError,
+  ExpiredCommitError,
   GcBusy,
   IntegrityError,
   KvgitError,

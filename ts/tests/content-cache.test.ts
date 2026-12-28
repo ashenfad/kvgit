@@ -42,9 +42,11 @@ describe('the content cache', () => {
     await repo.getCommit(commit)
     store.reads = []
     await repo.getCommit(commit)
-    const records = store.reads.filter((k) => !k.startsWith('__commit_root__'))
+    // Whether the commit is there, and whole, is the store's to say.
+    const fresh = [`__commit_root__${commit}`, `__expired__${commit}`]
+    const records = store.reads.filter((k) => !fresh.includes(k))
     expect(records, 'records were read from the store again').toEqual([])
-    expect(store.reads).toContain(`__commit_root__${commit}`)
+    expect(store.reads).toEqual(expect.arrayContaining(fresh))
   })
 
   it('is off with a budget of 0', async () => {

@@ -20,10 +20,12 @@ import { DEFAULT_VALUE_CACHE_BYTES, ValueCache } from './valueCache'
 import { cacheOf, cacheStore, callCore, missingValue, streamCore } from './versioned/drive'
 import {
   type CorruptHeadRecoverer,
+  type ExpireOptions,
   type GcOptions,
   checkStorageVersion,
   createBranchHead,
   deleteBranchHead,
+  expireStore,
   gcStore,
   headOf,
   repairHead,
@@ -50,6 +52,8 @@ export interface Commit {
   readonly time: number | null
   readonly info: CommitInfo | null
   readonly root: string
+  /** Whether its contents have expired (see `Repo.expire`). */
+  readonly expired: boolean
 }
 
 /** Exactly one of a commit, a branch or a tag. */
@@ -295,6 +299,32 @@ export class Repo<V = Uint8Array> {
    */
   async gc(opts: Omit<GcOptions, 'now'> = {}): Promise<number> {
     return gcStore(this.store, { ...opts, now: this.now })
+  }
+
+  /**
+   * Remove what old commits held, and keep their records; return how
+   * many commits expired. Sweeps orphans too, as `gc` does.
+   *
+   * A commit's contents stay until `olderThan` seconds after a later
+   * commit replaced it, so every state a branch was in within that time
+   * is there. Branch heads and the heads before them, tags, commits in
+   * flight, the commits two branches or tags would merge from, what a
+   * synced branch has yet to send, and the commits in `keep` stay whole
+   * at any age.
+   *
+   * An expired commit keeps its hash, parents, time, info and root, so
+   * `log` and `mergeBase` read on through it, with `expired` true.
+   * Opening, diffing, merging or transferring it throws
+   * `ExpiredCommitError`, as does putting a branch or tag at it. This
+   * can't be undone, but a transfer that sends the commit again fills it
+   * in.
+   *
+   * The first commit to expire stamps the store so that kvgit before 0.6
+   * refuses to open it. Stop older kvgit using the store first: a process
+   * that already has it open doesn't look again.
+   */
+  async expire(opts: Omit<ExpireOptions, 'now'>): Promise<number> {
+    return expireStore(this.store, { ...opts, now: this.now })
   }
 
   // --- Internal ---

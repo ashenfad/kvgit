@@ -12,7 +12,7 @@
 use crate::error::Error;
 use crate::json::{Value, loads};
 use crate::keyset::Entry;
-use crate::layout::{commit_root, commit_time, info_key, parent_commit, parent_gens};
+use crate::layout::{commit_root, commit_time, expired_key, info_key, parent_commit, parent_gens};
 use crate::machine::Io;
 use crate::merge::Change;
 use crate::store::safe_loads;
@@ -371,6 +371,8 @@ pub struct Commit {
     /// What the caller said about it; `None` where nothing was said.
     pub info: Option<Value>,
     pub root: String,
+    /// Whether its contents have expired.
+    pub expired: bool,
 }
 
 impl Commit {
@@ -384,6 +386,7 @@ impl Commit {
             ("time".into(), self.time.map_or(Value::Null, Value::Float)),
             ("info".into(), self.info.clone().unwrap_or(Value::Null)),
             ("root".into(), Value::Str(self.root.clone())),
+            ("expired".into(), Value::Bool(self.expired)),
         ])
     }
 }
@@ -400,6 +403,7 @@ pub async fn read_commits(io: &Io, commits: &[String]) -> Result<HashMap<String,
                 parent_commit(c),
                 commit_time(c),
                 info_key(c),
+                expired_key(c),
             ]
         })
         .collect();
@@ -439,6 +443,7 @@ pub async fn read_commits(io: &Io, commits: &[String]) -> Result<HashMap<String,
             time,
             info: read(info_key(c)),
             root,
+            expired: found.contains_key(&expired_key(c)),
         };
         out.insert(c.clone(), commit);
     }

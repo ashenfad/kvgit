@@ -16,6 +16,7 @@ import {
   BranchMovedError,
   ConcurrencyError,
   CorruptHeadError,
+  ExpiredCommitError,
   GcBusy,
   IntegrityError,
   MergeConflict,
@@ -494,6 +495,8 @@ function toError(f: Failure, causes: Map<string, unknown>): Error {
       return new UnknownCommitError(f.commit as string)
     case 'missing_content':
       return new MissingContentError(f.message)
+    case 'expired':
+      return new ExpiredCommitError(f.commit as string)
     case 'branch_exists':
       return new BranchExistsError(f.branch as string)
     case 'tag_exists':

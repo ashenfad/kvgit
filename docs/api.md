@@ -177,9 +177,12 @@ This is the merge with the base chosen by the caller rather than found in histor
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `gc(*, min_age=3600, deep=False, wait=True, lease_ttl=60, piece_keys=None)` | `int` | Reclaim what no branch, tag or in-flight commit reaches; returns how many commits were removed |
+| `expire(*, older_than, keep=(), min_age=3600, wait=True, lease_ttl=60, piece_keys=None)` | `int` | Do that, and remove what commits older than `older_than` held, keeping their records; returns how many commits expired. See [Expiry](#expiry) |
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
+| `older_than` | required | Seconds a commit's contents stay after a later commit replaced it. |
+| `keep` | `()` | Commits whose contents stay at any age. One that isn't in the store, or has expired, is passed over. |
 | `min_age` | `3600` | Orphans younger than this many seconds survive. Policy only: any value, `0` included, is safe beside concurrent writers. |
 | `deep` | `False` | Also scan the content namespaces for anything no commit references — crash leftovers. See [`deep=True`](#deeptrue--reclaiming-commit-less-artifacts). |
 | `wait` | `True` | Wait for another sweep's lease; `False` raises [`GcBusy`](#errors) instead |
@@ -373,6 +376,7 @@ class Commit:
     time: float | None
     info: dict | None         # what commit(info=...) attached
     root: str                 # keyset root: equal roots mean equal contents
+    expired: bool             # its contents are gone: see Expiry
 
 @dataclass(frozen=True)
 class Status:
@@ -440,7 +444,7 @@ What an older version sees is a branch named `refs/tags/<name>`. It will list it
 
 The `__tag_info__<name>` record is a separate key kind, and nothing collects it: every sweep, this version's and older ones', deletes only commit metadata keyed by commit hash, orphan-owned blobs, HAMT nodes and chunks, and — in a deep sweep — anything unreferenced under `kvgit:blob:`, `kvgit:keyset:` and `kvgit:chunk:`.
 
-Storage version checks are what lock older kvgit out of a [v4 store](#storage-versions): `Repo` refuses a store stamped with any layout but the one it reads when it is opened, and `gc()` checks again before removing anything. They are not what protects tags.
+Storage version checks are what lock older kvgit out of a [v4 store](#storage-versions): `Repo` refuses a store stamped with a layout it doesn't read when it is opened, and `gc()` checks again before removing anything. They are not what protects tags.
 
 ---
 
@@ -665,6 +669,7 @@ Every error kvgit raises about the state of a store derives from `KvgitError`, s
 | `UnknownTagError` | A tag does not exist — `tags[name]`, `tags.delete`, `tags.info`, `snapshot(tag=)`, `log(tag=)` |
 | `UnknownCommitError` | A commit is not in the store — `get_commit`, `branches.create(at=)`, `tags.create`, `reset`, `merge`, `apply`, `diff`, `merge_base`, a dangling tag |
 | `MissingContentError` | A commit is in the store, but something it held is not. A read, listing, `diff`, `merge` or `apply` that needs it raises this rather than answer as if the key were absent, and `branches.create(at=)`, `tags.create` and `reset` refuse the commit. Nothing is written |
+| `ExpiredCommitError` | A `MissingContentError`: the commit's contents have [expired](#expiry), and its records are still there |
 | `BranchExistsError` | `branches.create` over a taken name |
 | `TagExistsError` | `tags.create` over a taken name |
 | `CorruptHeadError` | A branch HEAD is damaged and nothing recovers it; see [HEAD Recovery](#head-recovery) |
@@ -837,13 +842,14 @@ Chunks are reclaimed like all content: a sweep marks the chunks of every entry o
 
 ### Storage versions
 
-The `__kvgit_version__` key records a store's layout. This code reads v4: a store stamped v2 or v3 is refused with `StorageVersionError`, as is a store with branches and no stamp, and a fresh store is stamped v4 when it is opened. A store an older kvgit wrote is stamped v4 by kvgit 0.4.x's first commit to it, and then reads here; everything it holds is read as it was stored.
+The `__kvgit_version__` key records a store's layout. This code reads v4 and v5: a store stamped v2 or v3 is refused with `StorageVersionError`, as is a store with branches and no stamp, and a fresh store is stamped v4 when it is opened. A store an older kvgit wrote is stamped v4 by kvgit 0.4.x's first commit to it, and then reads here; everything it holds is read as it was stored.
 
 | Version | Stamped by | What it added |
 |---------|------------|---------------|
 | 2 | — | The HAMT keyset layout. |
 | 3 | the first chunked write | `kvgit:chunk:<hash>` and each keyset entry's `chunks`. |
 | 4 | opening a fresh store; kvgit 0.4.x's first commit, for an older one | Blobs keyed by content (`kvgit:blob:<sha256>`), keyset entries without a timestamp, a commit hash over the parents, keyset root, time and info, and each commit's parents' [generations](#generations) (`__parent_gens__<commit>`). |
+| 5 | the first [expiry](#expiry), in kvgit 0.6 and later | `__expired__<commit>`, for a commit whose contents are gone. Everything else is v4's. |
 
 v4 changes how *new* objects are keyed; nothing already stored is rewritten. Every existing commit hash, branch head and tag stays valid, a keyset may hold blobs of both kinds (`<commit_hash>:<key>` from before v4, `kvgit:blob:<sha256>` after), and an untouched entry keeps the bytes it was stored as. Two consequences follow from content keys:
 
@@ -924,6 +930,32 @@ removed = repo.gc(min_age=0)   # delete unreachable commits immediately
 ### A lost CAS leaves garbage, and that is the safe outcome
 
 A commit writes its blobs, HAMT nodes, chunks and metadata *before* it publishes the HEAD that makes it reachable. A writer that loses the race to publish leaves its commit behind — kept as one side of the merge it retries through, or, if it gives up, withdrawn from flight and left as an ordinary orphan. Nothing deletes it inline: its content is shared by key with whatever else holds the same bytes, so only a sweep, which sees every live commit, can tell what is safe to take.
+
+### Expiry
+
+`gc()` never takes anything a branch or tag reaches, so a branch that goes on for months keeps every version of every value it ever held. `expire()` trades old versions for space: it removes what old commits held, and keeps their records.
+
+```python
+WEEK = 7 * 24 * 3600
+expired = repo.expire(older_than=WEEK)
+expired = repo.expire(older_than=WEEK, keep=[release, fork_point])
+```
+
+A commit's contents stay until `older_than` seconds after a later commit replaced it. Every state a branch was in during the last week is there after `older_than=WEEK`, including the one it was in when the week began, however old that is. These stay whole at any age:
+
+* every branch's head, and the head before it;
+* tags, and commits in flight;
+* the commits two branches or tags would merge from;
+* on a branch that syncs, what it has yet to send;
+* the commits in `keep`. If you hold commit hashes outside the store, pass them here, or tag them.
+
+**An expired commit is still history.** It keeps its hash, parents, time, info and root, so `log`, `get_commit`, `merge_base` and generations read as before, with `Commit.expired` true. What needs its contents raises `ExpiredCommitError`: `snapshot`, `reset`, `diff`, `merge`, `apply`, `cherry_pick` and `revert`, and `branches.create` and `tags.create` at it. A worktree left behind at a commit that has since expired gets it from `commit()`; `refresh()` moves the worktree on.
+
+**Contents don't come back.** The one exception is a transfer that sends the commit again, which fills it in where its first parent is whole. A transfer *from* a store can't include an expired commit, so a branch with expired history can go on syncing with a remote that has it, but can't be sent whole to a new one.
+
+**Older kvgit is locked out.** To a kvgit before 0.6, an expired commit reads as one that holds nothing. The first commit to expire stamps the store [v5](#storage-versions), which those versions refuse to open. They look when they open a store and when they sweep it, so stop any that already have it open before the first `expire()`.
+
+Like `gc()`, it is safe beside concurrent writers, removes in pieces, and takes orphans older than `min_age` as it goes. If it is interrupted, any later sweep finishes with the commits it had begun on.
 
 ### `deep=True` — reclaiming commit-less artifacts
 

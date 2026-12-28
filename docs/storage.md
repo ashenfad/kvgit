@@ -19,7 +19,7 @@ sorted (`sort_keys=True`).
 
 | Key | Holds |
 |---|---|
-| `__kvgit_version__` | The storage version stamp, `4`. |
+| `__kvgit_version__` | The storage version stamp, `4`, or `5` once a commit has expired. |
 | `__branch_head__<branch>` | The commit a branch's head names, as a JSON string. |
 | `__branch_head_prev__<branch>` | The commit the head named before, written in the same batch as the head, so it always names a commit the head really held. |
 | `__branch_head__refs/tags/<tag>` | The commit a tag names. A tag is a branch head under a reserved name that the branch API hides, so every kvgit, older ones included, walks it as a root. |
@@ -30,6 +30,7 @@ sorted (`sort_keys=True`).
 | `__commit_time__<commit>` | Seconds since the epoch, a float. |
 | `__info__<commit>` | The caller's info object, when given. |
 | `__added__<commit>` | The commit's [added list](#added-lists), in binary. Absent on commits older kvgit wrote. |
+| `__expired__<commit>` | The time (a float) of the sweep that [expired](#expiring) the commit. |
 | `kvgit:keyset:<hash>` | A tree node, keyed by the SHA-256 of its bytes. |
 | `kvgit:blob:<sha256>` | A value's bytes, keyed by the SHA-256 of those bytes. |
 | `kvgit:chunk:<hash>` | A chunk of a chunked value (Python's scientific codec). |
@@ -120,7 +121,7 @@ A sweep marks without the lease. It reads the in-flight markers, then
 the branch heads (tags included), then every commit's parents and added
 list, and marks what is held by the commits those reach and by commits
 younger than its `min_age`: from their lists, walking the tree only of
-a commit without one. What orphan commits held beyond that goes, with
+a commit without one, or with a parent that isn't whole. What orphan commits held beyond that goes, with
 their records and lists.
 
 A live commit without a list, its tree not empty, is given one: what
@@ -139,9 +140,32 @@ lists for the next one to finish from. A sweep with nothing to remove
 never takes the lease. Lease and marker times are always wall-clock
 seconds.
 
+## Expiring
+
+A sweep can also take the contents of live commits and keep their
+records. Each such commit has an `__expired__` record, which lands
+before anything it held goes. A commit with one holds nothing: it marks
+nothing in a sweep, no head or tag is put at it, and nothing is built on
+it. Every write that lands a commit expects the commits whose trees it
+draws on to be there and to have no such record.
+
+An expired commit's added list stays until everything it alone held is
+gone, and the nodes of expired trees go children first, after the values
+they lead to. So a commit with both an `__expired__` record and a list is
+one a sweep stopped part way through, and what is left of its tree can
+be walked from its root; any later sweep does that, and removes the list
+last. A commit expiring without a list is given an empty one with its
+record.
+
+A commit written again by a transfer lands in full, and the write that
+lands it removes the record.
+
 ## Versions
 
-A store stamped with any version other than 4, or with branches and no
+The store is stamped 5 before the first `__expired__` record lands.
+Nothing else tells 5 from 4, and code that reads one reads both.
+
+A store stamped with any version other than those, or with branches and no
 stamp, is refused, by every handle and every sweep, and nothing is
 written to it. A fresh store is stamped 4 when it is opened. Stores
 written by kvgit 0.3 read once their stamp is raised to 4, which kvgit

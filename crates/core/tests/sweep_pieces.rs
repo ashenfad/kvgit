@@ -5,300 +5,21 @@
 //! without an added list, as older kvgit wrote them, a list that names
 //! all their trees hold beyond their first parents', a batch at a time.
 
+mod common;
+
+use common::{Store, op};
 use kvgit_core::added::Added;
 use kvgit_core::error::Error;
 use kvgit_core::gc::{BACKFILL_BATCH, BACKFILL_BUDGET};
-use kvgit_core::json::{Value, dumps, loads};
-use kvgit_core::keyset::{Entry, shape};
+use kvgit_core::json::{Value, loads};
+use kvgit_core::keyset::shape;
 use kvgit_core::layout::{
-    ADDED_PREFIX, EMPTY_HASH, GC_LEASE_KEY, ROOT_COMMIT, STORAGE_VERSION_KEY, added_key, blob_key,
-    branch_head, commit_root, commit_time, parent_commit,
+    GC_LEASE_KEY, ROOT_COMMIT, added_key, blob_key, commit_root, commit_time, parent_commit,
 };
 use kvgit_core::lease::lease_expiry;
-use kvgit_core::machine::{Cas, Machine, Reply, Request, Step, Write};
-use kvgit_core::merge::Rules;
-use kvgit_core::ops::{self, Op, Out};
-use kvgit_core::write::{CommitArgs, OnConflict, OnMoved, commit};
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-
-const T0: f64 = 1_700_000_000.5;
-
-#[derive(Clone)]
-struct Store {
-    data: BTreeMap<String, Vec<u8>>,
-    clock: f64,
-    /// Every value any writer holds, by blob key.
-    held: HashMap<String, Vec<u8>>,
-    /// Lease owners handed out, each one new.
-    owners: u32,
-}
-
-impl Store {
-    /// A store with `main` at the root commit.
-    fn new() -> Store {
-        let mut data = BTreeMap::new();
-        let mut put = |k: String, v: &Value| data.insert(k, dumps(v, false).into_bytes());
-        put(STORAGE_VERSION_KEY.into(), &Value::Int(4));
-        put(commit_root(ROOT_COMMIT), &Value::Str(EMPTY_HASH.clone()));
-        put(parent_commit(ROOT_COMMIT), &Value::Array(vec![]));
-        put(commit_time(ROOT_COMMIT), &Value::Float(T0));
-        put(branch_head("main"), &Value::Str(ROOT_COMMIT.into()));
-        Store {
-            data,
-            clock: T0,
-            held: HashMap::new(),
-            owners: 0,
-        }
-    }
-
-    fn perform(&mut self, request: Request) -> Reply {
-        match request {
-            Request::Get(keys) => Reply::Values(
-                keys.into_iter()
-                    .filter_map(|k| self.data.get(&k).map(|v| (k, v.clone())))
-                    .collect(),
-            ),
-            Request::Items(prefix) => Reply::Values(
-                self.data
-                    .iter()
-                    .filter(|(k, _)| k.starts_with(&prefix))
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect(),
-            ),
-            Request::Scan(prefix) => Reply::Keys(
-                self.data
-                    .keys()
-                    .filter(|k| k.starts_with(&prefix))
-                    .cloned()
-                    .collect(),
-            ),
-            Request::Cas(Cas {
-                expect,
-                writes,
-                removes,
-            }) => {
-                if expect.iter().any(|(k, v)| self.data.get(k) != v.as_ref()) {
-                    return Reply::Landed(false);
-                }
-                for (key, write) in writes {
-                    let bytes = match write {
-                        Write::Bytes(bytes) => bytes,
-                        Write::Held => self.held[&key].clone(),
-                    };
-                    self.data.insert(key, bytes);
-                }
-                for key in removes {
-                    self.data.remove(&key);
-                }
-                Reply::Landed(true)
-            }
-            Request::Wait(seconds) => {
-                self.clock += seconds;
-                Reply::Waited
-            }
-            Request::Owner => {
-                self.owners += 1;
-                Reply::Owner(format!("sweep-{}", self.owners))
-            }
-            Request::Now => Reply::Now(self.clock),
-            Request::Recover(_) => Reply::Recovered(None),
-            Request::Emit(_) => Reply::Next,
-            Request::Check(_) => Reply::Refused(vec![]),
-            Request::Merge(_) => panic!("no merges here"),
-        }
-    }
-
-    fn head(&self, branch: &str) -> String {
-        loads(&self.data[&branch_head(branch)])
-            .unwrap()
-            .as_str()
-            .unwrap()
-            .into()
-    }
-
-    /// Point `branch` at `commit`, as a reset that landed would.
-    fn set_head(&mut self, branch: &str, commit: &str) {
-        self.data.insert(
-            branch_head(branch),
-            dumps(&Value::Str(commit.into()), false).into_bytes(),
-        );
-    }
-
-    /// Commit `sets` on `main` from its head; the new head.
-    fn commit(&mut self, sets: &[(&str, &str)]) -> String {
-        let head = self.head("main");
-        self.change(&head, sets, &[])
-    }
-
-    /// Commit `sets` and `removals` on `main` as a worktree at `base`
-    /// would: a merge with the head, if the head has moved on.
-    fn change(&mut self, base: &str, sets: &[(&str, &str)], removals: &[&str]) -> String {
-        let current = self.head("main");
-        let updates = sets
-            .iter()
-            .map(|(k, v)| {
-                let blob = blob_key(v.as_bytes());
-                self.held.insert(blob.clone(), v.as_bytes().to_vec());
-                (k.to_string(), Entry::new(blob, v.len() as u64, vec![]))
-            })
-            .collect();
-        let args = CommitArgs {
-            branch: "main".into(),
-            base: base.into(),
-            current,
-            shape: shape(),
-            updates,
-            removals: removals.iter().map(|k| k.to_string()).collect(),
-            chunks: vec![],
-            info: None,
-            on_moved: OnMoved::Merge,
-            on_conflict: OnConflict::Raise,
-            rules: Rules::default(),
-            recover: false,
-            stamped: true,
-            roots: vec![],
-            generations: vec![],
-        };
-        let mut machine = Machine::new(move |io| commit(io, args));
-        let mut step = machine.resume_at(self.clock, None);
-        loop {
-            match step {
-                Step::Done(done) => return done.result.unwrap().commit.unwrap(),
-                Step::Request(r) => {
-                    let reply = self.perform(r);
-                    step = machine.resume_at(self.clock, Some(reply));
-                }
-            }
-        }
-    }
-
-    /// Every key of `commit`'s tree and its value, failing on a node or
-    /// blob the store lacks (a missing node would read as empty).
-    fn read_all(&self, commit: &str) -> BTreeMap<String, String> {
-        let root = loads(&self.data[&commit_root(commit)])
-            .unwrap()
-            .as_str()
-            .unwrap()
-            .to_string();
-        let data = &self.data;
-        let missing = RefCell::new(Vec::new());
-        let (items, _) =
-            Machine::new(|io| kvgit_core::tree::walk_many(io, shape(), vec![root], |_| false))
-                .run(|keys| {
-                    keys.iter()
-                        .filter_map(|k| match data.get(k) {
-                            Some(v) => Some((k.clone(), v.clone())),
-                            None => {
-                                missing.borrow_mut().push(k.clone());
-                                None
-                            }
-                        })
-                        .collect()
-                })
-                .unwrap();
-        assert!(
-            missing.borrow().is_empty(),
-            "{commit}'s tree lacks {:?}",
-            missing.borrow()
-        );
-        items
-            .into_iter()
-            .map(|(k, raw)| {
-                let blob = Entry::decode(&raw).unwrap().blob;
-                let value = data
-                    .get(&blob)
-                    .unwrap_or_else(|| panic!("the value of {k} is missing"));
-                (k, String::from_utf8(value.clone()).unwrap())
-            })
-            .collect()
-    }
-
-    /// Run `op`, calling `before` with each request before performing
-    /// it, so a test can act as a writer at that point.
-    fn run(
-        &mut self,
-        mut op: Op,
-        mut before: impl FnMut(&mut Store, &Request),
-    ) -> Result<Value, Error> {
-        let mut step = op.resume_at(self.clock, None);
-        loop {
-            match step {
-                Step::Done(done) => {
-                    return done.result.map(|out| match out {
-                        Out::Value(v) => v,
-                        Out::Committed(_) => panic!("committed"),
-                    });
-                }
-                Step::Request(r) => {
-                    before(self, &r);
-                    let reply = self.perform(r);
-                    step = op.resume_at(self.clock, Some(reply));
-                }
-            }
-        }
-    }
-
-    /// Take every added list out of the store, as if older kvgit had
-    /// written its commits; the lists taken.
-    fn drop_lists(&mut self) -> BTreeMap<String, Vec<u8>> {
-        let lists = self.lists();
-        for key in lists.keys() {
-            self.data.remove(key);
-        }
-        lists
-    }
-
-    fn lists(&self) -> BTreeMap<String, Vec<u8>> {
-        self.data
-            .iter()
-            .filter(|(k, _)| k.starts_with(ADDED_PREFIX))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect()
-    }
-
-    fn parents(&self, commit: &str) -> Vec<String> {
-        let Value::Array(parents) = loads(&self.data[&parent_commit(commit)]).unwrap() else {
-            panic!("parents")
-        };
-        parents
-            .into_iter()
-            .map(|p| p.as_str().unwrap().to_string())
-            .collect()
-    }
-
-    /// The nodes and blobs of `commit`'s tree.
-    fn contents(&self, commit: &str) -> (BTreeSet<String>, BTreeSet<String>) {
-        let root = loads(&self.data[&commit_root(commit)])
-            .unwrap()
-            .as_str()
-            .unwrap()
-            .to_string();
-        let data = &self.data;
-        let (items, nodes) =
-            Machine::new(|io| kvgit_core::tree::walk_many(io, shape(), vec![root], |_| false))
-                .run(|keys| {
-                    keys.iter()
-                        .filter_map(|k| data.get(k).map(|v| (k.clone(), v.clone())))
-                        .collect()
-                })
-                .unwrap();
-        let blobs = items
-            .into_iter()
-            .map(|(_, raw)| Entry::decode(&raw).unwrap().blob)
-            .collect();
-        (nodes.into_iter().collect(), blobs)
-    }
-
-    /// The store's keys, the lease aside.
-    fn keys(&self) -> BTreeSet<String> {
-        self.data
-            .keys()
-            .filter(|k| k.as_str() != GC_LEASE_KEY)
-            .cloned()
-            .collect()
-    }
-}
+use kvgit_core::machine::{Request, Step};
+use kvgit_core::ops::{self, Op};
+use std::collections::BTreeMap;
 
 /// A sweep at `min_age` 0, removing `piece_keys` keys a piece, or as
 /// many as the store's pace allows.
@@ -679,4 +400,59 @@ fn a_commit_without_its_root_reached_before_a_piece_keeps_its_records() {
     assert!(store.data.contains_key(&added_key(&b)));
     store.run(deep_sweep(), |_, _| {}).unwrap();
     assert_eq!(store.read_all(&c), all_three());
+}
+
+#[test]
+fn an_orphan_whose_parent_was_swept_is_kept_whole_once_a_head_names_it() {
+    // Two orphans, the first old enough to go, the second not.
+    let mut store = Store::new();
+    let old = store.commit(&[("a", "old"), ("b", "old b")]);
+    store.clock += 100.0;
+    let young = store.commit(&[("c", "young")]);
+    let whole = store.read_all(&young);
+    store.set_head("main", ROOT_COMMIT);
+    store.data.remove("__branch_head_prev__main");
+    store.clock += 10.0;
+    let sweep_at = |min_age| {
+        let args = vec![
+            ("min_age", Value::Int(min_age)),
+            ("deep", Value::Bool(true)),
+            ("wait", Value::Bool(true)),
+            ("lease_ttl", Value::Float(30.0)),
+        ];
+        op("gc", args)
+    };
+    assert_eq!(store.run(sweep_at(50), |_, _| {}), Ok(Value::Int(1)));
+    assert!(!store.data.contains_key(&commit_root(&old)));
+    assert_eq!(store.read_all(&young), whole);
+
+    // The young one's list names only what it added; the rest was marked
+    // by its parent's, which is gone.
+    store.set_head("main", &young);
+    // (The root commit goes, no history reaching it now.)
+    store.run(sweep_at(0), |_, _| {}).unwrap();
+    assert_eq!(store.read_all(&young), whole);
+    let next = store.commit(&[("d", "next")]);
+    store.run(sweep_at(0), |_, _| {}).unwrap();
+    assert_eq!(store.read_all(&next).len(), whole.len() + 1);
+}
+
+#[test]
+fn a_commit_on_one_a_sweep_takes_meanwhile_is_refused() {
+    // A worktree at a commit its branch was moved away from.
+    let (mut store, orphans) = with_orphans(&[&[("x", "orphan's")]]);
+    let args = store.change_args("main", &orphans[0], &orphans[0], &[("y", "mine")], &[]);
+    let mut swept = false;
+    let result = store.run(ops::commit(args), |store, r| {
+        // Its tree has been read, and its nodes are about to land.
+        let lands = matches!(r, Request::Cas(cas) if cas.writes.len() > 2);
+        if lands && !swept {
+            swept = true;
+            assert_eq!(store.run(sweep(None), |_, _| {}), Ok(Value::Int(1)));
+        }
+    });
+    let commit = orphans[0].clone();
+    assert_eq!(result, Err(Error::UnknownCommit { commit }));
+    assert!(swept);
+    assert_eq!(store.read_all(&store.head("main"))["a"], "live");
 }

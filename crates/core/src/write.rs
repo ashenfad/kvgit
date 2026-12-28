@@ -17,13 +17,15 @@
 use crate::added::Added;
 use crate::commit::commit_hash;
 use crate::error::Error;
+use crate::expire::{refuse_gone, unexpired_root};
 use crate::head::{Notes, heal_head, latest_head};
 use crate::history::{self, decode_record, generations, merge_base};
 use crate::json::Value;
 use crate::keyset::Entry;
 use crate::layout::{
-    EMPTY_HASH, GC_LEASE_KEY, STORAGE_VERSION_KEY, added_key, branch_head, branch_head_prev,
-    commit_root, commit_time, in_flight_key, info_key, parent_commit, parent_gens,
+    COMMIT_ROOT_PREFIX, EMPTY_HASH, GC_LEASE_KEY, STORAGE_VERSION_KEY, added_key, branch_head,
+    branch_head_prev, commit_root, commit_time, expired_key, in_flight_key, info_key,
+    parent_commit, parent_gens,
 };
 use crate::lease::{IN_FLIGHT_TTL, stamp_version_at_least, try_land, under_lease, wait_for_gc};
 use crate::machine::{Cas, Io, Write};
@@ -31,7 +33,7 @@ use crate::merge::{Change, Merged, Rules, resolve};
 use crate::store::{dumps, dumps_str, loads_str, safe_loads};
 use crate::tree::{self, Shape};
 use std::collections::hash_map::Entry as Slot;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The lowest storage version that holds chunks.
 pub const CHUNK_STORAGE_VERSION: i64 = 3;
@@ -463,6 +465,7 @@ impl<'a> Writer<'a> {
         let commit = self
             .build(
                 &[parent.as_str()],
+                &[parent.as_str()],
                 a.updates.clone(),
                 a.removals.clone(),
                 writes,
@@ -481,14 +484,17 @@ impl<'a> Writer<'a> {
 
     /// A commit on `parents` whose keyset is the current one's with
     /// `updates` set and `removals` removed, landed with `writes`.
+    /// `from` are the commits whose trees it takes anything from.
     async fn build(
         &mut self,
         parents: &[&str],
+        from: &[&str],
         updates: Vec<(String, Entry)>,
         removals: Vec<String>,
         mut writes: BTreeMap<String, Write>,
         info: Option<&Value>,
     ) -> Result<String, Error> {
+        let from: BTreeSet<String> = from.iter().map(|c| c.to_string()).collect();
         let current = self.current.clone();
         let root = self.root_of(&current).await?;
         let shape = self.args.shape.clone();
@@ -511,7 +517,16 @@ impl<'a> Writer<'a> {
             removals,
             HashMap::new(),
         )
-        .await?;
+        .await;
+        let updated = match updated {
+            Ok(updated) => updated,
+            Err(e) => {
+                // A node missing because a sweep took its commit says so.
+                let from: Vec<&str> = from.iter().map(String::as_str).collect();
+                refuse_gone(self.io, &from).await?;
+                return Err(e.into());
+            }
+        };
         // Once landed, the nodes are stored like any other, and the
         // shape's memo or the content cache holds them, decoded, for the
         // reads that follow.
@@ -555,7 +570,7 @@ impl<'a> Writer<'a> {
             stamp_version_at_least(self.io, BLOB_STORAGE_VERSION).await?;
             self.stamped = true;
         }
-        self.land(&hash, writes).await?;
+        self.land(&hash, &from, writes).await?;
         if let Some(memo) = &shape.memo {
             let mut memo = memo.lock().unwrap();
             for (hash, _, node, size) in landed_nodes {
@@ -589,21 +604,47 @@ impl<'a> Writer<'a> {
     /// during; landing before is safe because the marker makes every
     /// later sweep keep the commit until it is published. The marker's
     /// expiry counts from the attempt that lands, not from before any
-    /// wait, so a long wait can't land a marker already lapsed.
-    async fn land(&mut self, commit: &str, writes: BTreeMap<String, Write>) -> Result<(), Error> {
+    /// wait, so a long wait can't land a marker already lapsed. It also
+    /// expects every commit of `from` to be there still, and none to
+    /// have expired: what the commit's tree shares with theirs would
+    /// have gone with them, or be about to. A worktree can be at a
+    /// commit no branch reaches any more.
+    async fn land(
+        &mut self,
+        commit: &str,
+        from: &BTreeSet<String>,
+        writes: BTreeMap<String, Write>,
+    ) -> Result<(), Error> {
         let mut seen = self.lease_hint.take();
+        let mut whole: Vec<(String, Option<Vec<u8>>)> = Vec::new();
+        for c in from {
+            whole.push((expired_key(c), None));
+            // One with no root of its own was read as empty.
+            if let Some(root) = self.roots.get(c) {
+                whole.push((commit_root(c), Some(dumps_str(root))));
+            }
+        }
         let (lease, marker) = loop {
             let lease = wait_for_gc(self.io, seen.take()).await?;
             let marker = dumps(&Value::Float(self.io.wall() + IN_FLIGHT_TTL));
             let mut batch = writes.clone();
             batch.insert(in_flight_key(commit), Write::Bytes(marker.clone()));
             let batch = Cas {
-                expect: vec![],
+                expect: whole.clone(),
                 writes: batch.into_iter().collect(),
                 removes: vec![],
             };
             if self.io.cas(under_lease(lease.clone(), batch)).await? {
                 break (lease, marker);
+            }
+            for (key, root) in whole.iter_mut().filter(|(_, root)| root.is_some()) {
+                let commit = &key[COMMIT_ROOT_PREFIX.len()..];
+                *root = unexpired_root(self.io, commit).await?;
+                if root.is_none() {
+                    return Err(Error::UnknownCommit {
+                        commit: commit.to_string(),
+                    });
+                }
             }
         };
         self.in_flight.push((commit.to_string(), marker));
@@ -709,8 +750,18 @@ impl<'a> Writer<'a> {
         let ours = self.current.clone();
         // Each side's changes since the ancestor, as structural diffs:
         // subtrees the two share are never read.
-        let our_changes = self.changes_between(&onto.base, &ours).await?;
-        let their_changes = self.changes_between(&onto.base, theirs).await?;
+        let changes = async {
+            let ours = self.changes_between(&onto.base, &ours).await?;
+            Ok::<_, Error>((ours, self.changes_between(&onto.base, theirs).await?))
+        }
+        .await;
+        let (our_changes, their_changes) = match changes {
+            Ok(changes) => changes,
+            Err(e) => {
+                refuse_gone(self.io, &[&onto.base, &ours, theirs]).await?;
+                return Err(e);
+            }
+        };
         let mut resolved = resolve(self.io, &our_changes, &their_changes, &a.rules).await;
         if onto.post_check
             && let Ok(resolution) = &resolved
@@ -762,6 +813,7 @@ impl<'a> Writer<'a> {
         let merge = self
             .build(
                 &onto.parents,
+                &[ours.as_str(), theirs],
                 updates.clone(),
                 removals.clone(),
                 writes,
@@ -831,11 +883,21 @@ impl<'a> Writer<'a> {
         self.merge_onto(&m.theirs, onto).await
     }
 
-    /// Fail for the first of `commits` that isn't in the store.
+    /// Fail for the first of `commits` that isn't in the store, or has
+    /// expired.
     async fn require(&mut self, commits: &[&str]) -> Result<(), Error> {
-        let keys = commits.iter().map(|c| commit_root(c)).collect();
+        let keys = commits
+            .iter()
+            .flat_map(|c| [commit_root(c), expired_key(c)])
+            .collect();
         let found = self.io.get(keys).await?;
         for commit in commits {
+            if found.contains_key(&commit_root(commit)) && found.contains_key(&expired_key(commit))
+            {
+                return Err(Error::Expired {
+                    commit: commit.to_string(),
+                });
+            }
             match found.get(&commit_root(commit)).and_then(|r| loads_str(r)) {
                 Some(root) => {
                     self.roots.insert(commit.to_string(), root);
@@ -881,7 +943,7 @@ impl<'a> Writer<'a> {
         let expected = dumps_str(ours);
         loop {
             let lease = wait_for_gc(self.io, None).await?;
-            if self.io.get_one(&commit_root(theirs)).await?.is_none() {
+            if unexpired_root(self.io, theirs).await?.is_none() {
                 return Err(Error::UnknownCommit {
                     commit: theirs.to_string(),
                 });

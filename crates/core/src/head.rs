@@ -9,8 +9,8 @@
 use crate::error::Error;
 use crate::json::Value;
 use crate::layout::{
-    BRANCH_HEAD_PREFIX, COMMIT_ROOT_PREFIX, GC_LEASE_KEY, branch_head, branch_head_prev,
-    commit_root, commit_time, parent_commit,
+    BRANCH_HEAD_PREFIX, COMMIT_ROOT_PREFIX, EXPIRED_PREFIX, GC_LEASE_KEY, branch_head,
+    branch_head_prev, commit_root, commit_time, expired_key, parent_commit,
 };
 use crate::lease::{try_land, wait_for_gc};
 use crate::machine::{Cas, Io, Write};
@@ -279,7 +279,7 @@ fn parents_of(raw: Option<&Vec<u8>>) -> Vec<String> {
 
 /// Guess a branch's head from a scan of every commit: of the commits no
 /// other branch or tag reaches, the newest tip, by commit time. Ties go
-/// to the smallest hash. A heuristic over a store that has lost the
+/// to the smallest hash. One that has expired is no head. A heuristic over a store that has lost the
 /// answer, offered as a recoverer the caller opts into: a deleted
 /// branch's commits are unclaimed until a sweep takes them, so it can
 /// hand a damaged branch another's history, and it reads the whole
@@ -354,8 +354,10 @@ pub async fn recover_by_commit_scan(io: &Io, branch: &str) -> Result<Option<Stri
     if tips.is_empty() {
         tips = candidates;
     }
+    let expired: HashSet<String> = io.scan(EXPIRED_PREFIX).await?.into_iter().collect();
     Ok(tips
         .into_iter()
+        .filter(|c| !expired.contains(&expired_key(c)))
         .max_by(|a, b| {
             time[a.as_str()]
                 .total_cmp(&time[b.as_str()])

@@ -161,7 +161,8 @@ for await (const c of repo.log({ branch: 'main' })) console.log(c.hash, c.info)
   recently reads a few records whatever the history below.
 - Errors derive from `KvgitError`: `UnknownBranchError`,
   `UnknownTagError`, `UnknownCommitError`, `MissingContentError`
-  (something a commit held is gone), `BranchExistsError`,
+  (something a commit held is gone) and its subclass
+  `ExpiredCommitError`, `BranchExistsError`,
   `TagExistsError`, `CorruptHeadError`, `StorageVersionError`,
   `IntegrityError`, `MergeConflict`, `GcBusy`, `ConcurrencyError` and
   its subclass `BranchMovedError`.
@@ -232,6 +233,15 @@ list of what it added, so a sweep marks live content from those lists
 rather than walking every tree. A commit older kvgit wrote has none: its
 tree is walked, and each sweep gives such commits lists for about half a
 second, so an older store catches up over a few sweeps.
+
+`repo.expire({ olderThan, keep })` also removes what old commits held, and
+keeps their records. A commit's contents stay until `olderThan` seconds
+after a later commit replaced it; branch heads, tags, the commits two
+branches would merge from and those in `keep` stay whole at any age. An
+expired commit still reads in `log` and `mergeBase`, with `expired` true,
+and opening it throws `ExpiredCommitError`. The first one stamps the store
+so that kvgit before 0.6 refuses to open it. See
+[Expiry](https://github.com/ashenfad/kvgit/blob/main/docs/api.md#expiry).
 
 **It is safe beside concurrent writers,** as in Python kvgit:
 

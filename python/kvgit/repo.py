@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
@@ -44,6 +44,8 @@ class Commit:
     time: float | None
     info: dict | None
     root: str
+    expired: bool = False
+    """Whether its contents have expired; see :meth:`Repo.expire`."""
 
 
 class Repo:
@@ -411,6 +413,49 @@ class Repo:
             now=self._now,
         )
 
+    def expire(
+        self,
+        *,
+        older_than: float,
+        keep: Iterable[str] = (),
+        min_age: float = 3600,
+        wait: bool = True,
+        lease_ttl: float = GC_LEASE_TTL,
+        piece_keys: int | None = None,
+    ) -> int:
+        """Remove what old commits held, and keep their records; return
+        how many commits expired. Sweeps orphans too, as :meth:`gc` does.
+
+        A commit's contents stay until ``older_than`` seconds after a
+        later commit replaced it, so every state a branch was in within
+        that time is there. Branch heads and the heads before them, tags,
+        commits in flight, the commits two branches or tags would merge
+        from, what a synced branch has yet to send, and the commits in
+        ``keep`` stay whole at any age. A commit in ``keep`` that isn't
+        in the store, or has expired, is passed over.
+
+        An expired commit keeps its hash, parents, time, info and root,
+        so :meth:`log` and :meth:`merge_base` read on through it, with
+        :attr:`Commit.expired` true. Opening, diffing, merging or
+        transferring it raises :class:`ExpiredCommitError`, as does
+        putting a branch or tag at it. This can't be undone, but a
+        transfer that sends the commit again fills it in.
+
+        The first commit to expire stamps the store so that kvgit before
+        0.6 refuses to open it. Stop older kvgit using the store first:
+        a process that already has it open doesn't look again.
+        """
+        return _kv.expire(
+            self._store,
+            older_than,
+            keep,
+            min_age=min_age,
+            wait=wait,
+            lease_ttl=lease_ttl,
+            piece_keys=piece_keys,
+            now=self._now,
+        )
+
     # -- Internal --
 
     def _resolve_ref(
@@ -483,6 +528,7 @@ def _commit(record: dict[str, Any]) -> Commit:
         time=record["time"],
         info=record["info"],
         root=record["root"],
+        expired=record["expired"],
     )
 
 
