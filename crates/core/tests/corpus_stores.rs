@@ -9,7 +9,7 @@ use kvgit_core::hash::sha256_hex;
 use kvgit_core::json::{Value, dumps, loads};
 use kvgit_core::keyset::{Entry, shape};
 use kvgit_core::layout::{
-    COMMIT_ROOT_PREFIX, EMPTY_HASH, KEYSET_PREFIX, ROOT_COMMIT, commit_time, info_key,
+    COMMIT_ROOT_PREFIX, EMPTY_HASH, KEYSET_PREFIX, ROOT_COMMIT, commit_time, expired_key, info_key,
     parent_commit,
 };
 use kvgit_core::machine::Machine;
@@ -136,7 +136,10 @@ fn every_keyset_reads_back_and_builds_again_to_its_root() {
     for (path, before, after) in corpus() {
         let roots: HashSet<String> = after
             .iter()
-            .filter(|(k, _)| k.starts_with(COMMIT_ROOT_PREFIX) && !before.contains_key(*k))
+            .filter(|(k, _)| !before.contains_key(*k))
+            .filter_map(|(k, v)| Some((k.strip_prefix(COMMIT_ROOT_PREFIX)?, v)))
+            // An expired commit keeps its root record, and no tree.
+            .filter(|(commit, _)| !after.contains_key(&expired_key(commit)))
             .map(|(_, v)| loads(v.as_bytes()).unwrap().as_str().unwrap().to_string())
             .collect();
         for root in roots {

@@ -576,6 +576,13 @@ class Run:
     def op_merge_base(self, step: dict) -> str | None:
         return self.repo(step).merge_base(self.arg(step["a"]), self.arg(step["b"]))
 
+    def op_expire(self, step: dict) -> int:
+        return self.repo(step).expire(
+            older_than=step["older_than"],
+            keep=[self.arg(c) for c in step.get("keep", [])],
+            min_age=step.get("min_age", 3600),
+        )
+
     def op_gc(self, step: dict) -> int:
         return self.repo(step).gc(
             min_age=step.get("min_age", 3600),

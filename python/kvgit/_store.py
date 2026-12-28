@@ -84,7 +84,7 @@ import logging
 import os
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 from . import _core
@@ -677,3 +677,37 @@ def gc(
             "Cleaned %d orphaned commit(s)", removed
         )
     return removed
+
+
+def expire(
+    store: KVStore,
+    older_than: float,
+    keep: Iterable[str] = (),
+    *,
+    min_age: float = 3600,
+    wait: bool = True,
+    lease_ttl: float = GC_LEASE_TTL,
+    piece_keys: int | None = None,
+    now: Clock | None = None,
+) -> int:
+    """Sweep as :func:`gc` does, and take the contents of old commits
+    too, leaving their records; return how many commits expired. See
+    :meth:`Repo.expire`.
+
+    Raises:
+        GcBusy: with ``wait=False``, if another sweep holds the lease.
+        StorageVersionError: if the store is stamped with a layout this
+            code doesn't read. Nothing is written.
+    """
+    return _call(
+        "expire",
+        store,
+        None,
+        now,
+        older_than=older_than,
+        keep=list(keep),
+        min_age=min_age,
+        wait=wait,
+        lease_ttl=lease_ttl,
+        piece_keys=piece_keys,
+    )

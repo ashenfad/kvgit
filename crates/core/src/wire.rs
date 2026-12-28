@@ -12,12 +12,13 @@
 use crate::added::Added;
 use crate::ancestry;
 use crate::error::Error;
+use crate::expire::unexpired_root;
 use crate::history::generations;
 use crate::json::Value;
 use crate::keyset::{self, Entry};
 use crate::layout::{
-    EMPTY_HASH, ROOT_COMMIT, added_key, commit_root, commit_time, in_flight_key, info_key,
-    parent_commit, parent_gens,
+    EMPTY_HASH, ROOT_COMMIT, added_key, commit_root, commit_time, expired_key, in_flight_key,
+    info_key, parent_commit, parent_gens,
 };
 use crate::lease::{IN_FLIGHT_TTL, try_land, under_lease, wait_for_gc};
 use crate::machine::{Cas, Io, Write};
@@ -50,7 +51,8 @@ fn text(raw: &[u8]) -> Value {
 /// Each is `{hash, parents, parent_gens, time, info, updates,
 /// removals}`: `time` and `info` are the records' text, `info` null
 /// when the commit has none, and `updates` is `[key, blob]` for each
-/// key whose entry differs from the first parent's.
+/// key whose entry differs from the first parent's. A commit that has
+/// expired, or whose first parent has, can't be sent.
 pub async fn walk(io: &Io, want: &str, have: &[String]) -> Result<(), Error> {
     let delta = ancestry::delta(io, want, have).await?;
     let times = io
@@ -104,13 +106,18 @@ pub async fn walk(io: &Io, want: &str, have: &[String]) -> Result<(), Error> {
         let mut part = Vec::with_capacity(batch.len());
         let mut keys = Vec::new();
         for c in batch {
-            keys.extend([commit_root(c), info_key(c), parent_gens(c)]);
+            keys.extend([commit_root(c), info_key(c), parent_gens(c), expired_key(c)]);
             if let Some(first) = parents[c].first() {
-                keys.push(commit_root(first));
+                keys.extend([commit_root(first), expired_key(first)]);
             }
         }
         let records = io.get(keys).await?;
         let root = |c: &str| -> Result<String, Error> {
+            if records.contains_key(&expired_key(c)) {
+                return Err(Error::Expired {
+                    commit: c.to_string(),
+                });
+            }
             match records.get(&commit_root(c)) {
                 Some(raw) => Ok(loads_str(raw).unwrap_or_else(|| EMPTY_HASH.clone())),
                 None => Err(Error::UnknownCommit {
@@ -241,12 +248,14 @@ fn refused(why: String) -> Error {
 ///
 /// A commit already here is the same commit, being content-addressed,
 /// but may not be reachable (an orphan of an earlier transfer), so it
-/// gets a fresh marker instead. Otherwise the keyset is rebuilt over
+/// gets a fresh marker instead. One that has expired here is written
+/// again in full, if its first parent hasn't. Otherwise the keyset is rebuilt over
 /// the first parent's, the commit hash recomputed from it, and the
 /// parents' generations checked against the parents' own records,
 /// before anything is written: a commit that fails either is refused.
 pub async fn replay(io: &Io, wc: WireCommit) -> Result<Replayed, Error> {
-    if remark(io, &wc.hash).await? {
+    let present = remark(io, &wc.hash).await?;
+    if present == Some(Holds::All) {
         return Ok(Replayed::Present);
     }
     let unsent = |p: &str| {
@@ -255,10 +264,18 @@ pub async fn replay(io: &Io, wc: WireCommit) -> Result<Replayed, Error> {
             wc.hash
         ))
     };
+    // The first parent's root, as stored.
+    let mut under: Option<Vec<u8>> = None;
     let base = match wc.parents.first() {
-        Some(first) => match io.get_one(&commit_root(first)).await? {
-            Some(raw) => loads_str(&raw).unwrap_or_else(|| EMPTY_HASH.clone()),
-            None => return Err(unsent(first)),
+        Some(first) => match unexpired_root(io, first).await {
+            Ok(Some(raw)) => {
+                let root = loads_str(&raw).unwrap_or_else(|| EMPTY_HASH.clone());
+                under = Some(raw);
+                root
+            }
+            Ok(None) => return Err(unsent(first)),
+            Err(Error::Expired { .. }) if present.is_some() => return Ok(Replayed::Present),
+            Err(e) => return Err(e),
         },
         None => EMPTY_HASH.clone(),
     };
@@ -367,7 +384,8 @@ pub async fn replay(io: &Io, wc: WireCommit) -> Result<Replayed, Error> {
         writes.insert(info_key(&wc.hash), Write::Bytes(dumps(info)));
     }
     // Landed while no sweep runs, marked in flight: a commit no head
-    // names yet must not be swept before one does.
+    // names yet must not be swept before one does. The first parent must
+    // still be whole: this commit's tree is mostly its.
     loop {
         let lease = wait_for_gc(io, None).await?;
         let mut batch = writes.clone();
@@ -376,25 +394,48 @@ pub async fn replay(io: &Io, wc: WireCommit) -> Result<Replayed, Error> {
             Write::Bytes(dumps(&Value::Float(io.wall() + IN_FLIGHT_TTL))),
         );
         let cas = Cas {
-            expect: vec![],
+            expect: match wc.parents.first() {
+                Some(p) => vec![(expired_key(p), None), (commit_root(p), under.clone())],
+                None => vec![],
+            },
             writes: batch.into_iter().collect(),
-            removes: vec![],
+            removes: vec![expired_key(&wc.hash)],
         };
         if io.cas(under_lease(lease, cas)).await? {
             return Ok(Replayed::Applied);
         }
+        if let Some(p) = wc.parents.first()
+            && unexpired_root(io, p).await?.is_none()
+        {
+            return Err(unsent(p));
+        }
     }
 }
 
+/// What the store holds of a commit it has.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Holds {
+    All,
+    /// All but its contents, which have expired.
+    Records,
+}
+
 /// Give a commit already in the store a fresh in-flight marker, while
-/// no sweep runs and only while its root is still there. False when
-/// the store lacks it, or a sweep took it meanwhile, so the caller
-/// writes it in full.
-async fn remark(io: &Io, commit: &str) -> Result<bool, Error> {
+/// no sweep runs and only while its root is still there, and say what
+/// the store holds of it. `None` when the store lacks it, or a sweep
+/// took it meanwhile, so the caller writes it in full.
+async fn remark(io: &Io, commit: &str) -> Result<Option<Holds>, Error> {
     loop {
         let lease = wait_for_gc(io, None).await?;
-        let Some(root) = io.get_one(&commit_root(commit)).await? else {
-            return Ok(false);
+        let (root_key, expired) = (commit_root(commit), expired_key(commit));
+        let mut found = io.get(vec![root_key.clone(), expired.clone()]).await?;
+        let Some(root) = found.remove(&root_key) else {
+            return Ok(None);
+        };
+        let holds = if found.contains_key(&expired) {
+            Holds::Records
+        } else {
+            Holds::All
         };
         let marker = dumps(&Value::Float(io.wall() + IN_FLIGHT_TTL));
         let cas = Cas {
@@ -403,7 +444,7 @@ async fn remark(io: &Io, commit: &str) -> Result<bool, Error> {
             removes: vec![],
         };
         if let Some(landed) = try_land(io, lease, cas).await? {
-            return Ok(landed);
+            return Ok(landed.then_some(holds));
         }
     }
 }

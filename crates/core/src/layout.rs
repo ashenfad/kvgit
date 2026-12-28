@@ -11,6 +11,7 @@
 //! __commit_time__<commit>         its time (a float)
 //! __info__<commit>                its info, when it has some
 //! __tag_info__<tag>               a tag's record
+//! __expired__<commit>             present once a commit's contents went
 //! __inflight__<commit>            an unpublished commit's protection
 //! __gc_lease__                    the lease every sweep runs under
 //! kvgit:blob:<sha256>             a value's bytes, keyed by content
@@ -25,6 +26,9 @@ use crate::hash::sha256_hex;
 use std::sync::LazyLock;
 
 pub const STORAGE_VERSION: u32 = 4;
+/// What a store is stamped once commits in it expire. Code that reads
+/// v4 alone would take an expired commit for one that holds nothing.
+pub const EXPIRY_STORAGE_VERSION: u32 = 5;
 pub const STORAGE_VERSION_KEY: &str = "__kvgit_version__";
 
 pub const BRANCH_HEAD_PREFIX: &str = "__branch_head__";
@@ -40,6 +44,8 @@ pub const IN_FLIGHT_PREFIX: &str = "__inflight__";
 /// marks from these instead of walking trees; a commit without one is
 /// walked.
 pub const ADDED_PREFIX: &str = "__added__";
+/// When a commit's contents expired (see [`crate::expire`]).
+pub const EXPIRED_PREFIX: &str = "__expired__";
 pub const GC_LEASE_KEY: &str = "__gc_lease__";
 pub const SYNC_HEAD_PREFIX: &str = "__sync_head__";
 pub const SYNC_HEAD_AT_PREFIX: &str = "__sync_head_at__";
@@ -102,6 +108,10 @@ pub fn in_flight_key(commit: &str) -> String {
 
 pub fn added_key(commit: &str) -> String {
     format!("{ADDED_PREFIX}{commit}")
+}
+
+pub fn expired_key(commit: &str) -> String {
+    format!("{EXPIRED_PREFIX}{commit}")
 }
 
 /// The head a branch last synced to, kept for every remote without an

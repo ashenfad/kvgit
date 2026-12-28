@@ -40,6 +40,8 @@ pub enum Error {
     /// A commit is in the store, but not all of what it held: a tree
     /// node or a value it needs is gone.
     MissingContent(String),
+    /// A commit is in the store, but its contents have expired.
+    Expired { commit: String },
     /// A branch of this name exists.
     BranchExists { branch: String },
     /// A tag of this name exists.
@@ -89,6 +91,7 @@ impl Error {
             Error::UnknownTag { .. } => "unknown_tag",
             Error::UnknownCommit { .. } => "unknown_commit",
             Error::MissingContent(_) => "missing_content",
+            Error::Expired { .. } => "expired",
             Error::BranchExists { .. } => "branch_exists",
             Error::TagExists { .. } => "tag_exists",
             Error::Concurrency(_) => "concurrency",
@@ -117,7 +120,9 @@ impl Error {
             | Error::CorruptHead { branch }
             | Error::BranchExists { branch } => vec![("branch", branch)],
             Error::UnknownTag { tag } | Error::TagExists { tag } => vec![("tag", tag)],
-            Error::UnknownCommit { commit } => vec![("commit", commit)],
+            Error::UnknownCommit { commit } | Error::Expired { commit } => {
+                vec![("commit", commit)]
+            }
             _ => vec![],
         }
     }
@@ -146,6 +151,9 @@ impl fmt::Display for Error {
             }
             Error::UnknownTag { tag } => write!(f, "Tag '{tag}' does not exist"),
             Error::UnknownCommit { commit } => write!(f, "Commit '{commit}' does not exist"),
+            Error::Expired { commit } => {
+                write!(f, "The contents of commit '{commit}' have expired")
+            }
             Error::BranchExists { branch } => write!(f, "Branch '{branch}' already exists"),
             Error::TagExists { tag } => write!(f, "Tag '{tag}' already exists"),
             Error::Concurrency(message)

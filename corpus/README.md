@@ -86,7 +86,7 @@ Each step has an `op` and the fields below. Any step may carry an
 `expect`; `{ "error": "<Name>" }` expects the step to fail with that
 error, named as both packages name it (`BranchMovedError`,
 `MergeConflict`, `UnknownBranchError`, `UnknownCommitError`,
-`UnknownTagError`, `BranchExistsError`, `TagExistsError`,
+`UnknownTagError`, `ExpiredCommitError`, `BranchExistsError`, `TagExistsError`,
 `ConcurrencyError`, `GcBusy`, `StorageVersionError`, `CantMark`). A caller's mistake, which
 each language reports in its own idiom (`ValueError` or `TypeError` in
 Python, a plain `Error`, `TypeError` or `RangeError` in TypeScript), is
@@ -178,7 +178,7 @@ packages' defaults, and each of these also takes merge rules. A result expectati
 
 | op | fields | expect |
 |---|---|---|
-| `get_commit` | `repo`, `commit` | the fields it gives of `parents`, `time`, `info`, `root` |
+| `get_commit` | `repo`, `commit` | the fields it gives of `parents`, `time`, `info`, `root`, `expired` |
 | `log` | `repo`, one of `branch`, `commit`, `tag`; `first_parent`, `limit` | commits, newest first |
 | `diff` | `repo`, `a`, `b` | `added`, `removed`, `modified` (sorted lists), `sizes` (each changed key to its stored sizes `[at a, at b]`, `null` where absent or unrecorded) |
 | `merge_base` | `repo`, `a`, `b` | a commit, or `null` |
@@ -188,6 +188,7 @@ packages' defaults, and each of these also takes merge rules. A result expectati
 | op | fields | expect |
 |---|---|---|
 | `gc` | `repo`, `min_age` (default 3600), `deep` (default false), `wait` (default true) | commits removed |
+| `expire` | `repo`, `older_than`, `keep` (default none), `min_age` (default 3600) | commits expired |
 | `store_set` | `key`, `value` | |
 | `store_delete` | `key` | |
 

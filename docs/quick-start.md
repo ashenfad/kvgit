@@ -417,7 +417,7 @@ wt.get("agent/worker/task")  # "fetch"
 
 ## Garbage collection
 
-Committing creates history. When a branch is deleted, the commits it referenced may become unreachable -- no branch HEAD and no [tag](#tags) can walk to them anymore -- but they still occupy storage along with any blobs, keyset nodes and chunks they uniquely owned. `repo.gc()` reclaims them. This is reachability-based collection, not LRU eviction: nothing is ever removed just because it's old or infrequently accessed.
+Committing creates history. When a branch is deleted, the commits it referenced may become unreachable -- no branch HEAD and no [tag](#tags) can walk to them anymore -- but they still occupy storage along with any blobs, keyset nodes and chunks they uniquely owned. `repo.gc()` reclaims them. This is reachability-based collection, not LRU eviction: `gc()` never removes anything just because it's old or infrequently accessed. To drop the contents of old versions and keep the history, see [Expiry](api.md#expiry).
 
 Deleting a branch does not sweep; collection is its own step, run when it suits you:
 

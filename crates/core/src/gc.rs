@@ -25,19 +25,28 @@
 //! tree only of a commit without one, and a sweep gives live commits
 //! without one a list as it goes, for a bounded time, so a store older
 //! kvgit wrote stops being walked over a few sweeps.
+//!
+//! A sweep can also expire: take the contents of live commits old
+//! enough, and leave their records ([`crate::expire`]). An expired
+//! commit marks nothing, and as its list no longer names live content,
+//! a commit made on one is walked. Its record of expiry lands before
+//! any of its content goes, and its tree's nodes go children first, its
+//! list last of all: a commit with both record and list is one a sweep
+//! stopped part way through, which the next sweep walks and finishes.
 
 use crate::added::Added;
 use crate::error::Error;
+use crate::expire::{self, Expire};
 use crate::head::{Note, Notes, resolve_head};
 use crate::history::decode_parents;
 use crate::json::Value;
 use crate::keyset::Entry;
 use crate::layout::{
-    ADDED_PREFIX, BLOB_PREFIX, BRANCH_HEAD_PREFIX, COMMIT_ROOT_PREFIX, EMPTY_HASH, GC_LEASE_KEY,
-    IN_FLIGHT_PREFIX, PARENT_COMMIT_PREFIX, added_key, commit_root, commit_time, info_key,
-    parent_commit, parent_gens,
+    ADDED_PREFIX, BLOB_PREFIX, BRANCH_HEAD_PREFIX, COMMIT_ROOT_PREFIX, EMPTY_HASH, EXPIRED_PREFIX,
+    EXPIRY_STORAGE_VERSION, GC_LEASE_KEY, IN_FLIGHT_PREFIX, PARENT_COMMIT_PREFIX, added_key,
+    commit_root, commit_time, expired_key, info_key, parent_commit, parent_gens,
 };
-use crate::lease::{GC_WAIT_POLL, lease_expiry, released, wait_for_gc};
+use crate::lease::{GC_WAIT_POLL, lease_expiry, released, stamp_version_at_least, wait_for_gc};
 use crate::machine::{Cas, Io, Write};
 use crate::store::{dumps, loads_str, safe_loads};
 use crate::tree::{Shape, beyond_many, walk_many};
@@ -53,6 +62,8 @@ pub struct Gc {
     pub min_age: f64,
     /// Whether to scan the content namespaces too.
     pub deep: bool,
+    /// Which live commits' contents to take too, if any.
+    pub expire: Option<Expire>,
     /// Whether to wait out a sweep holding the lease, rather than fail.
     pub wait: bool,
     /// Seconds the lease stays live without renewal: what a sweep that
@@ -62,6 +73,15 @@ pub struct Gc {
     /// Keys each piece of the removal takes, fixed; `None` sizes pieces
     /// by how fast the store removes.
     pub piece_keys: Option<usize>,
+}
+
+/// What a sweep took.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Swept {
+    /// Commits removed, records and all.
+    pub removed: u64,
+    /// Commits whose contents expired.
+    pub expired: u64,
 }
 
 /// Keys the first piece removes, before the store's pace is known.
@@ -138,9 +158,9 @@ fn lost() -> Error {
     )
 }
 
-/// Run a sweep, and return how many commits it removed. A sweep that
-/// outlives its lease finishes, and notes it.
-pub async fn gc(io: &Io, shape: Shape, args: &Gc, notes: &mut Notes) -> Result<u64, Error> {
+/// Run a sweep, and return what it took. A sweep that outlives its
+/// lease finishes, and notes it.
+pub async fn gc(io: &Io, shape: Shape, args: &Gc, notes: &mut Notes) -> Result<Swept, Error> {
     // Read first: a record another sweep wrote since this repository
     // last read one empties its content cache, so the mark reads the
     // store as it is. Beside a running sweep, `wait: false` fails now,
@@ -161,9 +181,9 @@ pub async fn gc(io: &Io, shape: Shape, args: &Gc, notes: &mut Notes) -> Result<u
         Some(held) => release(io, held, notes).await,
         None => Ok(()),
     };
-    let removed = swept?;
+    let swept = swept?;
     given_up?;
-    Ok(removed)
+    Ok(swept)
 }
 
 /// The error for a lease record `raw` that is live at `now`, if it is.
@@ -323,8 +343,9 @@ async fn sweep(
     args: &Gc,
     lease: &mut Option<Held>,
     notes: &mut Notes,
-) -> Result<u64, Error> {
-    let cutoff = io.now().await? - args.min_age;
+) -> Result<Swept, Error> {
+    let now = io.now().await?;
+    let cutoff = now - args.min_age;
     let mut marks = Marks::default();
 
     // In-flight markers first, heads second. Publishing a commit moves
@@ -424,7 +445,8 @@ async fn sweep(
 
     // Live commits: what in-flight commits and heads reach. A commit the
     // scan didn't find (one with no root record) has its parents read.
-    let mut stack: Vec<String> = in_flight.into_iter().chain(tips).collect();
+    let tips: Vec<String> = in_flight.into_iter().chain(tips).collect();
+    let mut stack = tips.clone();
     loop {
         let mut unknown = BTreeSet::new();
         while let Some(c) = stack.pop() {
@@ -459,34 +481,75 @@ async fn sweep(
     rootless.retain(|c| !marks.commits.contains(c));
 
     // What live commits hold: each one's added list, and for a commit
-    // without one, its tree, walked past what other walks went through.
-    // Since a commit's tree is its list and the tree of a parent, and
-    // every parent of a live commit is live, the two together mark it
-    // all.
+    // without one, or one made on a commit that isn't whole, its tree,
+    // walked past what other walks went through. Since a commit's tree
+    // is its list and the tree of a parent, the two together mark it
+    // all. An expired commit holds nothing. Nor is a live commit's
+    // parent always there: a sweep can take an orphan and leave a
+    // younger one made on it, which a head may then name.
+    //
+    // Lists first, records of expiry second: an expired commit's list
+    // goes last of all, so one read without its list has a record.
     let lists = io.items(ADDED_PREFIX).await?;
     let listed: HashSet<String> = lists
         .keys()
         .map(|k| k[ADDED_PREFIX.len()..].to_string())
         .collect();
+    let mut expired = expired_commits(io).await?;
+    let mut expiring = match &args.expire {
+        Some(e) => expire::choose(io, e, now, &tips, &marks.commits, &parents, &expired).await?,
+        None => BTreeMap::new(),
+    };
     let live: Vec<String> = marks.commits.iter().cloned().collect();
+    let mut by_tree = HashSet::new();
     let mut unlisted = Vec::new();
-    for c in live {
-        if !lists.get(&added_key(&c)).is_some_and(|raw| marks.list(raw)) {
-            unlisted.push(c);
+    loop {
+        let gone = |c: &String| expired.contains(c) || expiring.contains_key(c);
+        let whole = |c: &String| known.contains(c) && !gone(c);
+        let mut walk = Vec::new();
+        for c in live.iter().filter(|c| !gone(c)) {
+            let rests = parents.get(c).is_none_or(|ps| ps.iter().all(whole));
+            let listed = lists.get(&added_key(c)).is_some_and(|raw| marks.list(raw));
+            if rests && listed {
+                continue;
+            }
+            if by_tree.insert(c.clone()) {
+                walk.push((c.clone(), rests));
+            }
+        }
+        let found = io
+            .get(walk.iter().map(|(c, _)| commit_root(c)).collect())
+            .await?;
+        let mut roots = Vec::with_capacity(walk.len());
+        for (c, rests) in walk {
+            if let Some(root) = found.get(&commit_root(&c)).and_then(|r| loads_str(r)) {
+                roots.push(root.clone());
+                if rests && !listed.contains(&c) {
+                    unlisted.push((c, root));
+                }
+            }
+        }
+        marks.trees(io, &shape, roots, None).await?;
+        // A commit another sweep expired meanwhile may have been walked
+        // with nodes gone, and those made on it marked from their lists.
+        let since: Vec<String> = expired_commits(io)
+            .await?
+            .into_iter()
+            .filter(|c| !expired.contains(c))
+            .collect();
+        if since.is_empty() {
+            break;
+        }
+        for c in since {
+            expiring.remove(&c);
+            expired.insert(c);
         }
     }
-    let found = io
-        .get(unlisted.iter().map(|c| commit_root(c)).collect())
-        .await?;
-    let unlisted: Vec<(String, String)> = unlisted
-        .into_iter()
-        .filter_map(|c| {
-            let root = found.get(&commit_root(&c)).and_then(|r| loads_str(r))?;
-            Some((c, root))
-        })
-        .collect();
-    let roots = unlisted.iter().map(|(_, root)| root.clone()).collect();
-    marks.trees(io, &shape, roots, None).await?;
+    unlisted.retain(|(c, _)| {
+        let ps = parents.get(c).into_iter().flatten();
+        !ps.chain([c])
+            .any(|c| expired.contains(c) || expiring.contains_key(c))
+    });
     backfill(io, &shape, &unlisted, &parents).await?;
 
     // Unreached commits, old enough to go or young enough to keep. One
@@ -511,7 +574,11 @@ async fn sweep(
             Some(Value::Float(x)) => x,
             _ => continue,
         };
-        let root = records.get(&commit_root(&c)).and_then(|r| loads_str(r));
+        // An expired commit's tree isn't one to walk or to keep.
+        let root = records
+            .get(&commit_root(&c))
+            .and_then(|r| loads_str(r))
+            .filter(|_| !expired.contains(&c));
         if time < cutoff {
             orphans.push((c, root));
         } else if let Some(root) = root {
@@ -526,26 +593,23 @@ async fn sweep(
     // the mark phase saw every live commit, so unmarked is what makes a
     // key safe to take. A damaged orphan must not stall the sweep: its
     // content is left for a deep sweep, and its records still go.
-    let roots: Vec<String> = orphans
-        .iter()
-        .filter_map(|(_, r)| r.clone())
-        .filter(|r| r != EMPTY_HASH.as_str())
+    let roots = orphans.iter().filter_map(|(_, r)| r.clone()).collect();
+    let (mut content, nodes) = only_held(io, &shape, roots, &marks).await?;
+    content.extend(nodes);
+
+    // And what expired commits alone hold: those expiring now, and those
+    // whose lists say an earlier sweep stopped before it had finished.
+    let finished: BTreeSet<String> = expired.intersection(&listed).cloned().collect();
+    let found = io
+        .get(finished.iter().map(|c| commit_root(c)).collect())
+        .await?;
+    let roots = found
+        .values()
+        .filter_map(|r| loads_str(r))
+        .chain(expiring.values().cloned())
         .collect();
-    let mut content = match orphan_content(io, &shape, roots.clone(), &marks).await {
-        Ok(content) => content,
-        Err(Error::Host) => return Err(Error::Host),
-        Err(_) => {
-            let mut content = BTreeSet::new();
-            for root in roots {
-                match orphan_content(io, &shape, vec![root], &marks).await {
-                    Ok(found) => content.extend(found),
-                    Err(Error::Host) => return Err(Error::Host),
-                    Err(_) => {}
-                }
-            }
-            content
-        }
-    };
+    let (values, nodes) = only_held(io, &shape, roots, &marks).await?;
+    content.extend(values);
     // A commit whose root is gone, and whose list outlived it: a sweep
     // that doesn't know lists took the commit and its content, or one
     // that stopped part way took the root alone. What the list names
@@ -595,23 +659,59 @@ async fn sweep(
         }
     }
 
+    for node in &nodes {
+        content.remove(node);
+    }
+
     let mut removal = Removal {
         markers: stale,
+        expiring: expiring
+            .into_iter()
+            .map(|(c, root)| {
+                let listed = listed.contains(&c);
+                (c, Expiring { root, listed })
+            })
+            .collect(),
         orphans: orphans.into_iter().collect(),
         content,
+        nodes,
         rootless,
-        removed: 0,
+        finished,
+        now,
+        swept: Swept::default(),
     };
     let mut seen = Seen {
         marks,
+        expired,
         known: &mut known,
         parents: &mut parents,
     };
     if removal.is_empty() {
-        return Ok(0);
+        return Ok(Swept::default());
+    }
+    if !removal.expiring.is_empty() {
+        stamp_version_at_least(io, i64::from(EXPIRY_STORAGE_VERSION)).await?;
     }
     remove(io, &shape, &mut removal, &mut seen, lease, notes, args).await?;
-    Ok(removal.removed)
+    Ok(removal.swept)
+}
+
+/// Every commit with a record of having expired.
+async fn expired_commits(io: &Io) -> Result<HashSet<String>, Error> {
+    Ok(io
+        .scan(EXPIRED_PREFIX)
+        .await?
+        .into_iter()
+        .map(|k| k[EXPIRED_PREFIX.len()..].to_string())
+        .collect())
+}
+
+/// A commit about to expire.
+struct Expiring {
+    /// Its tree's root.
+    root: String,
+    /// Whether it has an added list.
+    listed: bool,
 }
 
 /// What a sweep removes, and in what order. Orphans' roots go first:
@@ -620,31 +720,72 @@ async fn sweep(
 /// of each commit's records, its list last of all with them. A sweep
 /// that stops part way leaves commits whose lists outlived their roots,
 /// and the next sweep takes what those lists name.
+///
+/// Records of expiry go in first of all, for the same reason: once a
+/// commit has one, nothing can be put at it or made on it. The nodes of
+/// expired trees follow the content they lead to, children before
+/// parents, so whatever is left when a sweep stops can still be walked
+/// to, and the lists that say there is something left go last.
 struct Removal {
     /// Stale in-flight markers.
     markers: Vec<String>,
+    /// Commits to expire, not yet recorded as expired.
+    expiring: BTreeMap<String, Expiring>,
     /// Orphans whose roots are still there, each with its tree's root.
     orphans: BTreeMap<String, Option<String>>,
     /// Keys of blobs, tree nodes and chunks.
     content: BTreeSet<String>,
+    /// Keys of expired trees' nodes, a node after one that leads to it.
+    nodes: Vec<String>,
     /// Commits whose roots are gone, whose other records are to go,
     /// none of them reached from a live commit.
     rootless: BTreeSet<String>,
-    /// Orphans whose roots went.
-    removed: u64,
+    /// Commits recorded as expired that still have a list, to go once
+    /// all they alone held has.
+    finished: BTreeSet<String>,
+    /// When the sweep began.
+    now: f64,
+    swept: Swept,
 }
 
 impl Removal {
     fn is_empty(&self) -> bool {
         self.markers.is_empty()
+            && self.expiring.is_empty()
             && self.orphans.is_empty()
             && self.content.is_empty()
+            && self.nodes.is_empty()
             && self.rootless.is_empty()
+            && self.finished.is_empty()
     }
 
-    /// Up to `size` keys to remove next, in order, a commit's records
-    /// never split between two pieces.
-    fn take(&mut self, size: usize, known: &mut HashSet<String>) -> Vec<String> {
+    /// Up to `size` keys to write or remove next, in order, a commit's
+    /// records never split between two pieces.
+    fn take(&mut self, size: usize, seen: &mut Seen<'_>) -> (Vec<(String, Write)>, Vec<String>) {
+        let mut writes = Vec::new();
+        while writes.len() < size
+            && let Some((c, expiring)) = self.expiring.pop_first()
+        {
+            let at = dumps(&Value::Float(self.now));
+            writes.push((expired_key(&c), Write::Bytes(at)));
+            if !expiring.listed {
+                // What says a sweep hasn't finished with it.
+                let none = Added::default().encode();
+                writes.push((added_key(&c), Write::Bytes(none)));
+            }
+            seen.expired.insert(c.clone());
+            self.finished.insert(c);
+            self.swept.expired += 1;
+        }
+        if !self.expiring.is_empty() {
+            return (writes, Vec::new());
+        }
+        let size = size.saturating_sub(writes.len());
+        (writes, self.take_keys(size, seen.known))
+    }
+
+    /// The keys of [`Removal::take`] that are removed.
+    fn take_keys(&mut self, size: usize, known: &mut HashSet<String>) -> Vec<String> {
         let mut keys = Vec::new();
         while keys.len() < size
             && let Some(marker) = self.markers.pop()
@@ -659,7 +800,7 @@ impl Removal {
             // under the same hash reads as new.
             known.remove(&c);
             self.rootless.insert(c);
-            self.removed += 1;
+            self.swept.removed += 1;
         }
         if !self.orphans.is_empty() {
             return keys;
@@ -669,7 +810,12 @@ impl Removal {
         {
             keys.push(key);
         }
-        if !self.content.is_empty() {
+        while keys.len() < size
+            && let Some(key) = self.nodes.pop()
+        {
+            keys.push(key);
+        }
+        if !self.content.is_empty() || !self.nodes.is_empty() {
             return keys;
         }
         while keys.len() < size
@@ -681,7 +827,14 @@ impl Removal {
                 commit_time(&c),
                 info_key(&c),
                 added_key(&c),
+                expired_key(&c),
             ]);
+            self.finished.remove(&c);
+        }
+        while keys.len() < size
+            && let Some(c) = self.finished.pop_first()
+        {
+            keys.push(added_key(&c));
         }
         keys
     }
@@ -690,6 +843,8 @@ impl Removal {
 /// What the sweep has seen live, and of history.
 struct Seen<'a> {
     marks: Marks,
+    /// Commits recorded as expired.
+    expired: HashSet<String>,
     known: &'a mut HashSet<String>,
     parents: &'a mut HashMap<String, Vec<String>>,
 }
@@ -742,19 +897,19 @@ async fn remove(
             }
         };
         recheck(io, shape, removal, seen, held).await?;
-        let keys = removal.take(size, seen.known);
-        if keys.is_empty() {
+        let (writes, removes) = removal.take(size, seen);
+        let count = writes.len() + removes.len();
+        if count == 0 {
             return Ok(());
         }
         // Only under the lease as last renewed: a writer that released
         // a lapsed lease may have written what these removals would take.
         held.keep(io).await?;
         let started = io.wall();
-        let count = keys.len();
         let cas = Cas {
             expect: vec![(GC_LEASE_KEY.to_string(), Some(held.record.clone()))],
-            writes: vec![],
-            removes: keys,
+            writes,
+            removes,
         };
         if !io.cas(cas).await? {
             return Err(lost());
@@ -773,6 +928,9 @@ async fn remove(
 /// phase. Every commit written meanwhile is live; so is any orphan that
 /// a head, a marker or one of those commits reaches, which only comes
 /// about while its root is still there, before any content has gone.
+/// So is a commit about to expire that is now a head, in flight or
+/// built on, which only comes about before it is recorded as expired;
+/// and one that was, and isn't any more, was sent again in full.
 async fn recheck(
     io: &Io,
     shape: &Shape,
@@ -811,6 +969,19 @@ async fn recheck(
         .filter(|c| !c.is_empty() && !seen.known.contains(c))
         .collect();
     let mut walk = Vec::new();
+    if !seen.expired.is_empty() {
+        let still = expired_commits(io).await?;
+        let back: Vec<String> = seen.expired.difference(&still).cloned().collect();
+        let roots = io
+            .get(back.iter().map(|c| commit_root(c)).collect())
+            .await?;
+        walk.extend(roots.values().filter_map(|r| loads_str(r)));
+        for c in &back {
+            removal.finished.remove(c);
+        }
+        seen.expired = still;
+    }
+    let mut built_on = Vec::new();
     if !fresh.is_empty() {
         let found = io
             .get(
@@ -820,20 +991,39 @@ async fn recheck(
                     .collect(),
             )
             .await?;
+        seen.known.extend(fresh.iter().cloned());
         for c in &fresh {
             let record = found.get(&parent_commit(c)).map(Vec::as_slice);
-            seen.parents.insert(c.clone(), decode_parents(record)?);
-            seen.known.insert(c.clone());
+            let ps = decode_parents(record)?;
+            // Its list is all it holds beyond a parent's tree, which may
+            // not be marked if that parent isn't whole, or about to not be.
+            let rests = ps.iter().all(|p| {
+                seen.known.contains(p)
+                    && !seen.expired.contains(p)
+                    && !removal.expiring.contains_key(p)
+            });
+            built_on.extend(ps.iter().cloned());
+            seen.parents.insert(c.clone(), ps);
             // Written again: its records stay.
             removal.rootless.remove(c);
+            // Marked even when its tree is walked too: a walk passes over
+            // nodes walked before, and this commit may have written again
+            // what was gone from under one then.
             let listed = found
                 .get(&added_key(c))
                 .is_some_and(|raw| seen.marks.list(raw));
-            if !listed && let Some(root) = found.get(&commit_root(c)).and_then(|r| loads_str(r)) {
+            if !(rests && listed)
+                && let Some(root) = found.get(&commit_root(c)).and_then(|r| loads_str(r))
+            {
                 walk.push(root);
             }
         }
         tips.extend(fresh.iter().cloned());
+    }
+    for c in tips.iter().chain(&built_on) {
+        if let Some(spared) = removal.expiring.remove(c) {
+            walk.push(spared.root);
+        }
     }
 
     // Walk back from every tip to what was live already, bringing back
@@ -882,6 +1072,7 @@ async fn recheck(
     seen.marks.commits.extend(fresh);
     seen.marks.trees(io, shape, walk, Some(lease)).await?;
     removal.content.retain(|k| !seen.marks.holds(k, shape));
+    removal.nodes.retain(|k| !seen.marks.holds(k, shape));
     Ok(())
 }
 
@@ -959,28 +1150,65 @@ async fn backfill(
     Ok(())
 }
 
-/// The keys of what the trees at `roots` hold that nothing live does.
-async fn orphan_content(
+/// The keys of what the trees at `roots` hold that nothing live does:
+/// blobs and chunks, then nodes, each after one that leads to it. A tree
+/// with an entry that doesn't read is left out.
+async fn only_held(
     io: &Io,
     shape: &Shape,
     roots: Vec<String>,
     marks: &Marks,
-) -> Result<BTreeSet<String>, Error> {
-    let nodes = &marks.nodes;
-    let (items, visited) =
-        walk_many(io.clone(), shape.clone(), roots, |h| nodes.contains(h)).await?;
-    let mut out = BTreeSet::new();
+) -> Result<(BTreeSet<String>, Vec<String>), Error> {
+    let mut values = BTreeSet::new();
+    let mut nodes = Vec::new();
+    match only_held_by(io, shape, roots.clone(), marks, &HashSet::new()).await {
+        Ok(found) => return Ok(found),
+        Err(Error::Host) => return Err(Error::Host),
+        Err(_) => {}
+    }
+    let mut done = HashSet::new();
+    for root in roots {
+        match only_held_by(io, shape, vec![root], marks, &done).await {
+            Ok((v, n)) => {
+                done.extend(n.iter().map(|k| k[shape.prefix.len()..].to_string()));
+                values.extend(v);
+                nodes.extend(n);
+            }
+            Err(Error::Host) => return Err(Error::Host),
+            Err(_) => {}
+        }
+    }
+    Ok((values, nodes))
+}
+
+/// [`only_held`], failing on an entry that doesn't read, and passing
+/// over the nodes in `done`.
+async fn only_held_by(
+    io: &Io,
+    shape: &Shape,
+    roots: Vec<String>,
+    marks: &Marks,
+    done: &HashSet<String>,
+) -> Result<(BTreeSet<String>, Vec<String>), Error> {
+    let (items, visited) = walk_many(io.clone(), shape.clone(), roots, |h| {
+        marks.nodes.contains(h) || done.contains(h)
+    })
+    .await?;
+    let mut values = BTreeSet::new();
     for (_, raw) in items {
         let entry = Entry::decode(&raw).map_err(Error::Malformed)?;
         if !marks.blobs.contains(&entry.blob) {
-            out.insert(entry.blob);
+            values.insert(entry.blob);
         }
         for chunk in entry.chunks {
             if !marks.chunks.contains(&chunk) {
-                out.insert(format!("{CHUNK_PREFIX}{chunk}"));
+                values.insert(format!("{CHUNK_PREFIX}{chunk}"));
             }
         }
     }
-    out.extend(visited.into_iter().map(|n| format!("{}{n}", shape.prefix)));
-    Ok(out)
+    let nodes = visited
+        .into_iter()
+        .map(|n| format!("{}{n}", shape.prefix))
+        .collect();
+    Ok((values, nodes))
 }

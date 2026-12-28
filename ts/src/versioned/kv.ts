@@ -263,3 +263,32 @@ export async function gcStore(store: KVStore, opts: GcOptions = {}): Promise<num
   }
   return (await callCore('gc', args, { store, now: opts.now ?? wallClock })) as number
 }
+
+export interface ExpireOptions extends Omit<GcOptions, 'deep'> {
+  /** Seconds a commit's contents stay after a later commit replaced it. */
+  olderThan: number
+  /** Commits whose contents stay at any age. One that isn't in the
+   *  store, or has expired, is passed over. */
+  keep?: Iterable<string>
+}
+
+/**
+ * Sweep as `gcStore` does, and take the contents of old commits too,
+ * leaving their records; return how many commits expired. See
+ * `Repo.expire`.
+ *
+ * @throws GcBusy with `wait: false`, if another sweep holds the lease.
+ * @throws StorageVersionError for a store of another layout; nothing is
+ *   written to it.
+ */
+export async function expireStore(store: KVStore, opts: ExpireOptions): Promise<number> {
+  const args = {
+    older_than: opts.olderThan,
+    keep: [...(opts.keep ?? [])],
+    min_age: opts.minAge ?? 3600,
+    wait: opts.wait ?? true,
+    lease_ttl: opts.leaseTtl ?? GC_LEASE_TTL,
+    piece_keys: opts.pieceKeys ?? null,
+  }
+  return (await callCore('expire', args, { store, now: opts.now ?? wallClock })) as number
+}

@@ -19,7 +19,7 @@
 use crate::error::Error;
 use crate::history::decode_record;
 use crate::keyset::Entry;
-use crate::layout::{EMPTY_HASH, commit_root, parent_commit, parent_gens};
+use crate::layout::{EMPTY_HASH, commit_root, expired_key, parent_commit, parent_gens};
 use crate::machine::Io;
 use crate::store::loads_str;
 use crate::tree::{self, Shape};
@@ -227,18 +227,25 @@ pub async fn checkout(
     tree: &Shared,
     commit: &str,
 ) -> Result<CheckedOut, Error> {
-    let (root_key, parents_key, gens_key) = (
+    let (root_key, parents_key, gens_key, expired) = (
         commit_root(commit),
         parent_commit(commit),
         parent_gens(commit),
+        expired_key(commit),
     );
     let found = io
         .get(vec![
             root_key.clone(),
             parents_key.clone(),
             gens_key.clone(),
+            expired.clone(),
         ])
         .await?;
+    if found.contains_key(&expired) && found.contains_key(&root_key) {
+        return Err(Error::Expired {
+            commit: commit.to_string(),
+        });
+    }
     let root = found.get(&root_key).and_then(|raw| loads_str(raw));
     // A record that doesn't parse costs the generation, not the move.
     let generation = root.as_ref().and_then(|_| {

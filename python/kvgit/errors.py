@@ -94,6 +94,11 @@ class MissingContentError(KvgitError):
     and no branch or tag can be put at the commit. Nothing is written."""
 
 
+class ExpiredCommitError(MissingContentError):
+    """Raised for a commit whose contents have expired: the store keeps
+    its records, and :meth:`Repo.expire` took what it held."""
+
+
 class BranchExistsError(KvgitError):
     """Raised when creating a branch under a name already taken."""
 

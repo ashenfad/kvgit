@@ -470,6 +470,7 @@ describe('Repo — commits and history', () => {
       time: 1_760_000_000,
       info: { step: 1 },
       root: expect.any(String),
+      expired: false,
     })
     const root = await repo.getCommit(ROOT_COMMIT)
     expect(root.parents).toEqual([])
