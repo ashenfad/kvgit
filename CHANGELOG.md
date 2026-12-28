@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- `MissingContentError` in Python and TypeScript, for a commit that is in the store when something it held is not.
+
+### Changed
+- **A commit whose contents are gone no longer reads as empty.** A tree node missing from the store read as a tree with nothing in it, so restoring or merging such a commit could remove every key. Reads, listings, diffs, merges and commits that need a missing node or value now raise `MissingContentError`, and so do `branches.create`, `tags.create` and `reset` at such a commit. Nothing is written. A snapshot of a commit that is swept while it is open raises it too, where it used to read as empty; code that catches `UnknownCommitError` for that needs to catch both. A sweep still goes on past missing nodes.
+
 ## [0.5.8] - 2026-12-20
 
 ### Changed

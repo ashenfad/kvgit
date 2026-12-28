@@ -108,6 +108,16 @@ export class UnknownCommitError extends KvgitError {
   }
 }
 
+/**
+ * A commit is in the store, but something it held is not: a tree node or
+ * a value is gone. A read, listing, diff or merge that needs it throws
+ * this rather than answer as if it were absent, and no branch or tag can
+ * be put at the commit. Nothing is written.
+ */
+export class MissingContentError extends KvgitError {
+  override readonly name: string = 'MissingContentError'
+}
+
 /** Creating a branch under a name already taken. */
 export class BranchExistsError extends KvgitError {
   override readonly name: string = 'BranchExistsError'

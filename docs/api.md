@@ -664,6 +664,7 @@ Every error kvgit raises about the state of a store derives from `KvgitError`, s
 | `UnknownBranchError` | A branch does not exist — `worktree`, `branches[name]`, `branches.delete`, `snapshot(branch=)`, `log(branch=)`, `merge(branch=)`, a commit, merge, `reset` or `refresh` on a deleted branch |
 | `UnknownTagError` | A tag does not exist — `tags[name]`, `tags.delete`, `tags.info`, `snapshot(tag=)`, `log(tag=)` |
 | `UnknownCommitError` | A commit is not in the store — `get_commit`, `branches.create(at=)`, `tags.create`, `reset`, `merge`, `apply`, `diff`, `merge_base`, a dangling tag |
+| `MissingContentError` | A commit is in the store, but something it held is not. A read, listing, `diff`, `merge` or `apply` that needs it raises this rather than answer as if the key were absent, and `branches.create(at=)`, `tags.create` and `reset` refuse the commit. Nothing is written |
 | `BranchExistsError` | `branches.create` over a taken name |
 | `TagExistsError` | `tags.create` over a taken name |
 | `CorruptHeadError` | A branch HEAD is damaged and nothing recovers it; see [HEAD Recovery](#head-recovery) |

@@ -27,7 +27,7 @@ use crate::layout::{
 };
 use crate::lease::{try_land, wait_for_gc};
 use crate::machine::{Cas, Io, Write};
-use crate::refs::check_branch_name;
+use crate::refs::{can_name, check_branch_name};
 use crate::store::{dumps, dumps_str, loads_str};
 
 /// Whose sync head a call is about.
@@ -249,7 +249,7 @@ pub async fn publish_head(
     loop {
         let lease = wait_for_gc(io, None).await?;
         // The head must name a commit that is here when it lands.
-        if io.get_one(&commit_root(head)).await?.is_none() {
+        if !can_name(io, head).await? {
             return Err(Error::UnknownCommit {
                 commit: head.to_string(),
             });

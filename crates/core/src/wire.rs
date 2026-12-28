@@ -126,7 +126,11 @@ pub async fn walk(io: &Io, want: &str, have: &[String]) -> Result<(), Error> {
             };
             let diff = tree::diff_whole(io.clone(), keyset::shape(), base, root(c)?)
                 .await?
-                .ok_or_else(|| Error::Malformed(format!("a tree node of commit {c} is missing")))?;
+                .ok_or_else(|| {
+                    Error::MissingContent(format!(
+                        "what commit {c} or its parent held is missing from the store, so it can't be sent"
+                    ))
+                })?;
             let changed = diff
                 .added
                 .into_iter()

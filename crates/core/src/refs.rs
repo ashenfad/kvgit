@@ -11,7 +11,7 @@ use crate::head::{Notes, Resolved, head_of};
 use crate::json::Value;
 use crate::layout::{
     BRANCH_HEAD_PREFIX, EMPTY_HASH, ROOT_COMMIT, TAG_BRANCH_PREFIX, branch_head, branch_head_prev,
-    commit_root, commit_time, parent_commit, tag_info_key,
+    commit_root, commit_time, keyset_node_key, parent_commit, tag_info_key,
 };
 use crate::lease::{try_land, wait_for_gc};
 use crate::machine::{Cas, Io, Write};
@@ -100,6 +100,25 @@ async fn root_commit_writes(io: &Io) -> Result<Vec<(String, Write)>, Error> {
     ])
 }
 
+/// Whether commit `target` is in the store for a head to name. One that
+/// is, but whose tree's root node is gone, fails: the head would name a
+/// commit nothing can be read from.
+pub async fn can_name(io: &Io, target: &str) -> Result<bool, Error> {
+    let Some(raw) = io.get_one(&commit_root(target)).await? else {
+        return Ok(false);
+    };
+    match loads_str(&raw) {
+        Some(root)
+            if root != *EMPTY_HASH && io.get_one(&keyset_node_key(&root)).await?.is_none() =>
+        {
+            Err(Error::MissingContent(format!(
+                "what commit {target} held is missing from the store, so nothing can be put at it"
+            )))
+        }
+        _ => Ok(true),
+    }
+}
+
 /// Create branch `name` at commit `target`, which may be the root
 /// commit: a store without it gains it in the same write as the head.
 ///
@@ -115,7 +134,7 @@ pub async fn create_branch(io: &Io, name: &str, target: &str) -> Result<(), Erro
         let lease = wait_for_gc(io, None).await?;
         let mut expect = vec![(head.clone(), None)];
         let mut writes = vec![(head.clone(), Write::Bytes(dumps_str(target)))];
-        if io.get_one(&commit_root(target)).await?.is_none() {
+        if !can_name(io, target).await? {
             if target != ROOT_COMMIT {
                 return Err(Error::UnknownCommit {
                     commit: target.to_string(),
@@ -282,7 +301,7 @@ pub async fn create_tag(
     let head = tag_head(name);
     loop {
         let lease = wait_for_gc(io, None).await?;
-        if io.get_one(&commit_root(target)).await?.is_none() {
+        if !can_name(io, target).await? {
             return Err(Error::UnknownCommit {
                 commit: target.to_string(),
             });
@@ -403,7 +422,7 @@ pub async fn reset_branch(io: &Io, name: &str, target: &str) -> Result<bool, Err
     let head = branch_head(name);
     loop {
         let lease = wait_for_gc(io, None).await?;
-        if io.get_one(&commit_root(target)).await?.is_none() {
+        if !can_name(io, target).await? {
             return Ok(false);
         }
         let Some(current) = io.get_one(&head).await? else {

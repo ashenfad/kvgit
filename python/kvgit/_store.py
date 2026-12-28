@@ -88,7 +88,7 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 from . import _core
-from ._drive import drive, steps
+from ._drive import drive, missing_value, steps
 from ._types import TagInfo
 from .kv.base import KVStore
 
@@ -218,7 +218,11 @@ logger = logging.getLogger("kvgit")
 def _read_blobs(
     store: KVStore, rows: list, chunks: dict[str, list[str]] | None = None
 ) -> dict[str, bytes]:
-    """Read shared blobs once, retaining optional chunk hints from wt_lookup."""
+    """Read shared blobs once, retaining optional chunk hints from wt_lookup.
+
+    Raises:
+        MissingContentError: if the store lacks one.
+    """
     wanted: dict[str, list[str]] = {}
     for key, (blob, _size, refs) in rows:
         wanted.setdefault(blob, []).append(key)
@@ -227,6 +231,9 @@ def _read_blobs(
     if not wanted:
         return {}
     found = store.get_many(wanted.keys())
+    for blob, keys in wanted.items():
+        if blob not in found:
+            raise missing_value(keys[0])
     return {key: raw for blob, raw in found.items() for key in wanted[blob]}
 
 

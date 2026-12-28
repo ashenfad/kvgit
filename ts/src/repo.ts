@@ -17,7 +17,7 @@ import { Engine } from './engine'
 import { BranchExistsError, UnknownTagError } from './errors'
 import type { CommitInfo, DiffResult, KVStore } from './types'
 import { DEFAULT_VALUE_CACHE_BYTES, ValueCache } from './valueCache'
-import { cacheOf, cacheStore, callCore, streamCore } from './versioned/drive'
+import { cacheOf, cacheStore, callCore, missingValue, streamCore } from './versioned/drive'
 import {
   type CorruptHeadRecoverer,
   type GcOptions,
@@ -528,8 +528,11 @@ export class Snapshot<V = Uint8Array> {
     }
     const out = new Map<string, Uint8Array>()
     if (wanted.size === 0) return out
-    for (const [blob, raw] of await this.#repo.store.getMany(wanted.keys())) {
-      for (const key of wanted.get(blob) ?? []) out.set(key, raw)
+    const values = await this.#repo.store.getMany(wanted.keys())
+    for (const [blob, at] of wanted) {
+      const raw = values.get(blob)
+      if (raw === undefined) throw missingValue(at[0] as string)
+      for (const key of at) out.set(key, raw)
     }
     return out
   }
