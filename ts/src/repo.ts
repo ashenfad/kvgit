@@ -325,10 +325,10 @@ export class Repo<V = Uint8Array> {
    *
    * An expired commit keeps its hash, parents, time, info and root, so
    * `log` and `mergeBase` read on through it, with `expired` true.
-   * Opening, diffing, merging or transferring it throws
-   * `ExpiredCommitError`, as does putting a branch or tag at it. This
-   * can't be undone, but a transfer that sends the commit again fills it
-   * in.
+   * Opening, diffing or merging it throws `ExpiredCommitError`, as does
+   * putting a branch or tag at it. A transfer sends it as its records.
+   * This can't be undone, but a transfer that sends the commit again
+   * whole fills it in.
    *
    * The first commit to expire stamps the store so that kvgit before 0.6
    * refuses to open it. Stop older kvgit using the store first: a process

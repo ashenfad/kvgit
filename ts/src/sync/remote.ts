@@ -53,7 +53,9 @@ export interface Remote {
    * Commits reachable from `want` but not from any of `have`, in
    * topological order (parents first). `have` hashes the remote can't
    * resolve contribute nothing to the exclusion (conservative
-   * re-send — transfers are idempotent).
+   * re-send — transfers are idempotent). The caller has the commits
+   * `have` names whole, and may have let go of the contents of any
+   * before them.
    */
   fetch(want: string, have: Iterable<string>): AsyncIterable<WireCommit>
 

@@ -273,4 +273,12 @@ export interface WireCommit {
   readonly updates: ReadonlyMap<string, Uint8Array>
   /** Keys present in `parents[0]`'s keyset but absent here. */
   readonly removals: ReadonlySet<string>
+  /** The commit `updates` and `removals` are changes from, where that
+   *  isn't `parents[0]`: one the receiver has whole for certain, named
+   *  for a commit whose first parent may not be. */
+  readonly base?: string
+  /** Set for a commit whose contents have expired where it was sent
+   *  from: its keyset's root, which `hash` covers. It has no changes,
+   *  and is stored as expired by a receiver that lacks it. */
+  readonly expiredRoot?: string
 }

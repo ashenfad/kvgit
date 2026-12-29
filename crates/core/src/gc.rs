@@ -995,7 +995,7 @@ async fn recheck(
         .filter(|c| !c.is_empty() && !seen.known.contains(c))
         .collect();
     let mut walk = Vec::new();
-    if !seen.expired.is_empty() {
+    if !seen.expired.is_empty() || !fresh.is_empty() {
         let still = expired_commits(io).await?;
         let back: Vec<String> = seen.expired.difference(&still).cloned().collect();
         let roots = io
@@ -1021,6 +1021,12 @@ async fn recheck(
         for c in &fresh {
             let record = found.get(&parent_commit(c)).map(Vec::as_slice);
             let ps = decode_parents(record)?;
+            if seen.expired.contains(c) {
+                // Its records came from another store: it holds nothing.
+                seen.parents.insert(c.clone(), ps);
+                removal.rootless.remove(c);
+                continue;
+            }
             // Its list is all it holds beyond a parent's tree, which may
             // not be marked if that parent isn't whole, or about to not be.
             let rests = ps.iter().all(|p| {

@@ -972,7 +972,9 @@ A commit's contents stay until `older_than` seconds after a later commit replace
 
 **An expired commit is still history.** It keeps its hash, parents, time, info and root, so `log`, `get_commit`, `merge_base` and generations read as before, with `Commit.expired` true. What needs its contents raises `ExpiredCommitError`: `snapshot`, `reset`, `diff`, `merge`, `apply`, `cherry_pick` and `revert`, and `branches.create` and `tags.create` at it. A worktree left behind at a commit that has since expired gets it from `commit()`; `refresh()` moves the worktree on.
 
-**Contents don't come back.** The one exception is a transfer that sends the commit again, which fills it in where its first parent is whole. A transfer *from* a store can't include an expired commit, so a branch with expired history can go on syncing with a remote that has it, but can't be sent whole to a new one.
+**Contents don't come back.** The one exception is a transfer that sends the commit again whole, which fills it in.
+
+**Expired history still syncs.** A commit whose contents have expired is sent as its records, so a branch with expired history can go to a store that has none of it. There it is expired too, which stamps that store v5. A store that has the commit whole keeps its contents. So devices can each expire on their own schedule, and one that keeps everything loses nothing by syncing with one that doesn't. A branch head never expires, so what is sent always ends at a whole commit. kvgit before 0.7 refuses a transfer that needs this: a history with expired commits, or a merge of work that began before the last sync. Update every device before one of them expires.
 
 **Older kvgit is locked out.** To a kvgit before 0.6, an expired commit reads as one that holds nothing. The first commit to expire stamps the store [v5](#storage-versions), which those versions refuse to open. They look when they open a store and when they sweep it, so stop any that already have it open before the first `expire()`.
 

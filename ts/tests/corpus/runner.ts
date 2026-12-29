@@ -3,9 +3,9 @@
  * public API.
  *
  * The clock and lease owners are the scenario's: repositories open with
- * its clock as `now`, and `leaseEnv` is replaced while it runs (a wait
- * for a lease advances the clock by the time waited), so every run
- * writes the same bytes.
+ * its clock as `now`, and `leaseEnv` and `Date.now` are replaced while
+ * it runs (a wait for a lease advances the clock by the time waited),
+ * so every run writes the same bytes.
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -389,6 +389,8 @@ export class Run {
       await this.store.set(key, decodeBytes(value))
     }
     const saved = { ...leaseEnv }
+    const dateNow = Date.now
+    Date.now = () => this.clock * 1000
     leaseEnv.clock = () => this.clock
     leaseEnv.sleep = async (seconds) => {
       this.clock += seconds
@@ -412,6 +414,7 @@ export class Run {
       }
     } finally {
       Object.assign(leaseEnv, saved)
+      Date.now = dateNow
     }
     const final: Record<string, Json> = {}
     const keys: string[] = []

@@ -24,8 +24,9 @@ import { loadsExact } from '../versioned/layout'
 export interface WalkDeltaOptions {
   /** Commit hash to walk back from (typically a branch HEAD). */
   want: string
-  /** Commits the receiver already has. Their full ancestries are
-   *  excluded from the walk. Empty/omitted = full history. */
+  /** Commits the receiver already has, whole, as it has its branches'
+   *  heads. Their full ancestries are excluded from the walk; what those
+   *  held may have expired there. Empty/omitted = full history. */
   have?: Iterable<string>
 }
 
@@ -39,6 +40,8 @@ interface Walked {
   info: string | null
   updates: Array<[string, string]>
   removals: string[]
+  base: string | null
+  expired_root: string | null
 }
 
 const wallClock = (): number => Date.now() / 1000
@@ -48,6 +51,9 @@ const encoder = new TextEncoder()
  * Yield `WireCommit`s for every commit reachable from `want` but not
  * from `have`, parents before children; of the commits ready to go, the
  * oldest first, so a history always walks in the same order.
+ *
+ * A commit whose contents have expired is sent as its records, with
+ * `expiredRoot`. Throws `ExpiredCommitError` if `want` is one itself.
  *
  * Throws `UnknownCommitError` if `want`, or a commit in the delta, is
  * missing from the store: a partial history is not a valid transfer
@@ -80,6 +86,8 @@ export async function* walkDelta(
       info: walked.info === null ? null : loadsExact(encoder.encode(walked.info)),
       updates,
       removals: new Set(walked.removals),
+      ...(walked.base !== null && { base: walked.base }),
+      ...(walked.expired_root !== null && { expiredRoot: walked.expired_root }),
     }
   }
 }

@@ -1,0 +1,111 @@
+{
+  "description": "A history with expired commits, as sent to a store that has none of it.",
+  "head": "b54c154bc9e16c81b5354e9c751ee883bd968a03",
+  "expired": [
+    "69b071011f23a366bfdb0e6d49aad39a42a9ca54",
+    "69f309dbccb6faa6ff20e3a5fe6cae6a68161e88"
+  ],
+  "commits": [
+    {
+      "hash": "821bf06b4dcb406ea508a4a992eadc22f29850cd",
+      "parents": [],
+      "parent_gens": null,
+      "time": "1700006000.25",
+      "info": null,
+      "updates": {},
+      "removals": [],
+      "base": null,
+      "expired_root": null
+    },
+    {
+      "hash": "69b071011f23a366bfdb0e6d49aad39a42a9ca54",
+      "parents": [
+        "821bf06b4dcb406ea508a4a992eadc22f29850cd"
+      ],
+      "parent_gens": [
+        0
+      ],
+      "time": "1700006000.25",
+      "info": "{\"i\":1,\"nested\":{\"list\":[1,\"x\",null]},\"t\":1.5}",
+      "updates": {},
+      "removals": [],
+      "base": null,
+      "expired_root": "86ed8109d6e5eb6106cab074bd9f06d32fd0baad5b937f6bd56564d5212375ae"
+    },
+    {
+      "hash": "5374dbc1c101b6e6c5d0ed1c52978831ec4ea8f1",
+      "parents": [
+        "69b071011f23a366bfdb0e6d49aad39a42a9ca54"
+      ],
+      "parent_gens": [
+        1
+      ],
+      "time": "1700006100.25",
+      "info": "{\"i\":2,\"nested\":{\"list\":[1,\"x\",null]},\"t\":1.5}",
+      "updates": {
+        "bin": "AP8B/g==",
+        "héllo/ünïcode": "w7w=",
+        "n": "bjI=",
+        "own/1": "b25seSBmcm9tIDE=",
+        "own/2": "b25seSBmcm9tIDI="
+      },
+      "removals": [],
+      "base": "821bf06b4dcb406ea508a4a992eadc22f29850cd",
+      "expired_root": null
+    },
+    {
+      "hash": "69f309dbccb6faa6ff20e3a5fe6cae6a68161e88",
+      "parents": [
+        "5374dbc1c101b6e6c5d0ed1c52978831ec4ea8f1"
+      ],
+      "parent_gens": [
+        2
+      ],
+      "time": "1700006200.25",
+      "info": "{\"i\":3,\"nested\":{\"list\":[1,\"x\",null]},\"t\":1.5}",
+      "updates": {},
+      "removals": [],
+      "base": null,
+      "expired_root": "0ba6a085a6c741d41bb1120bd712641682100062affe2266dd78144dfd350147"
+    },
+    {
+      "hash": "0c1895fbade27c14daf7d23acd04a09bd502a54f",
+      "parents": [
+        "69f309dbccb6faa6ff20e3a5fe6cae6a68161e88"
+      ],
+      "parent_gens": [
+        3
+      ],
+      "time": "1700006300.25",
+      "info": "{\"i\":4,\"nested\":{\"list\":[1,\"x\",null]},\"t\":1.5}",
+      "updates": {
+        "n": "bjQ=",
+        "own/3": "b25seSBmcm9tIDM=",
+        "own/4": "b25seSBmcm9tIDQ="
+      },
+      "removals": [
+        "own/1"
+      ],
+      "base": "5374dbc1c101b6e6c5d0ed1c52978831ec4ea8f1",
+      "expired_root": null
+    },
+    {
+      "hash": "b54c154bc9e16c81b5354e9c751ee883bd968a03",
+      "parents": [
+        "0c1895fbade27c14daf7d23acd04a09bd502a54f"
+      ],
+      "parent_gens": [
+        4
+      ],
+      "time": "1700006400.25",
+      "info": "{\"i\":5,\"nested\":{\"list\":[1,\"x\",null]},\"t\":1.5}",
+      "updates": {
+        "n": "bjU=",
+        "own/5": "b25seSBmcm9tIDU="
+      },
+      "removals": [],
+      "base": null,
+      "expired_root": null
+    }
+  ]
+}

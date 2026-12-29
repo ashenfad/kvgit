@@ -20,6 +20,7 @@
 
 use crate::ancestry;
 use crate::error::Error;
+use crate::expire::unexpired_root;
 use crate::json::Value;
 use crate::layout::{
     branch_head, branch_head_prev, commit_root, in_flight_key, sync_head, sync_head_at,
@@ -276,6 +277,15 @@ async fn is_present(io: &Io, commit: &str) -> Result<bool, Error> {
     Ok(io.get_one(&commit_root(commit)).await?.is_some())
 }
 
+/// Whether a commit is here, contents and all: what a remote may send
+/// changes from.
+async fn is_whole(io: &Io, commit: &str) -> Result<bool, Error> {
+    match unexpired_root(io, commit).await {
+        Err(Error::Expired { .. }) => Ok(false),
+        root => Ok(root?.is_some()),
+    }
+}
+
 /// Whether the remote's head is here, with its root, and in `local`'s
 /// history: a commit whose root is gone isn't shared, whatever its
 /// parent records say, so a pull fetches the remote's copy.
@@ -330,7 +340,7 @@ pub async fn pull_plan(
     let mut have: Vec<String> = local.iter().cloned().collect();
     if let Some(synced) = synced
         && local.as_ref() != Some(&synced)
-        && is_present(io, &synced).await?
+        && is_whole(io, &synced).await?
     {
         have.push(synced);
     }
@@ -406,7 +416,7 @@ pub enum PushPlan {
     Done(&'static str),
     /// Send the commits reachable from the local head and from none of
     /// `have`, moving the remote's ref from `expected` (`None`: create
-    /// it).
+    /// it). `have` is the remote's head, which it has whole.
     Send {
         expected: Option<String>,
         have: Vec<String>,

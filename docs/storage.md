@@ -157,8 +157,14 @@ be walked from its root; any later sweep does that, and removes the list
 last. A commit expiring without a list is given an empty one with its
 record.
 
-A commit written again by a transfer lands in full, and the write that
-lands it removes the record.
+A commit written again whole by a transfer lands in full, and the write
+that lands it removes the record. One sent as records alone lands with an
+`__expired__` record and no added list, only where the store lacks it.
+
+A transfer may measure a commit's changes from another commit than its
+first parent. Its added list then names its whole tree: the list is of
+what it holds beyond its first parent, and the two may share little that
+the changes would show.
 
 ## Versions
 

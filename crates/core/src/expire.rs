@@ -4,7 +4,8 @@
 //! not the tree's bytes, so a history whose old trees are gone is still
 //! the same history: it logs, its ancestry is searched, and every hash
 //! stays valid. What an expired commit held can't be read, diffed or
-//! merged from again, unless another store sends it.
+//! merged from again, unless another store sends it. It is sent on as its
+//! records alone ([`crate::wire`]).
 //!
 //! A commit that has expired carries a record under
 //! [`crate::layout::expired_key`], written before anything it held is

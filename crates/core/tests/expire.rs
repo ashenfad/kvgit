@@ -334,16 +334,8 @@ fn nothing_can_be_put_at_or_made_on_an_expired_commit() {
         store.call("diff", vec![("a", text(old)), ("b", text(&c[5]))]),
         gone
     );
-    assert_eq!(
-        store
-            .call(
-                "wire_walk",
-                vec![("want", text(&c[5])), ("have", Value::Array(vec![]))]
-            )
-            .unwrap_err()
-            .kind(),
-        "expired"
-    );
+    let to_it = vec![("want", text(old)), ("have", Value::Array(vec![]))];
+    assert_eq!(store.call("wire_walk", to_it), gone);
     assert_eq!(
         store
             .commit_from("main", old, &[("late", "1")])
