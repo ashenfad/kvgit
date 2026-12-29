@@ -5,11 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-28
 
 ### Added
-- `MissingContentError` in Python and TypeScript, for a commit that is in the store when something it held is not.
-- **`repo.expire(older_than=…, keep=…)` in Python and `repo.expire({ olderThan, keep })` in TypeScript.** Removes what old commits held and keeps their records, so a long-lived branch need not keep every version of everything. A commit's contents stay until `older_than` seconds after a later commit replaced it; branch heads, tags, the commits branches would merge from and those in `keep` stay whole at any age, those in `keep` even if no branch or tag reaches them. Nothing expires unless this is called.
+- `MissingContentError` in Python and TypeScript, for a commit that is in the store when something it held is not (#175).
+- **`repo.expire(older_than=…, keep=…)` in Python and `repo.expire({ olderThan, keep })` in TypeScript.** Removes what old commits held and keeps their records, so a long-lived branch need not keep every version of everything. A commit's contents stay until `older_than` seconds after a later commit replaced it; branch heads, tags, the commits branches would merge from and those in `keep` stay whole at any age, those in `keep` even if no branch or tag reaches them. Nothing expires unless this is called (#176).
 - `ExpiredCommitError`, a `MissingContentError`, for a commit whose contents have expired, and `expired` on commit records.
 - **Storage: v5, for a store with expired commits.** The first commit to expire stamps it. This version reads v4 and v5; earlier ones refuse v5 when they open a store or sweep it. Stop older kvgit using a store before the first `expire`. A store where nothing has expired stays v4.
 
