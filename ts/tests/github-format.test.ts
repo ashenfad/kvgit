@@ -1,17 +1,21 @@
 /**
- * GitHub sync format 2, against the golden fixture in
- * tests/fixtures/github-format-2.json: a manifest, the pack it lists
+ * GitHub sync formats 2 and 3, against the golden fixtures in
+ * tests/fixtures/github-format-<n>.json. A manifest is format 2 in
+ * both; a pack is format 3 when it has a commit whose contents have
+ * expired, or one measured from another than its first parent. Each
+ * fixture has a manifest, the pack it lists
  * (one value kept outside it, as a blob of its own), and the state the
  * commits it carries decode to. The reader decodes the stored pack; the
  * writer reproduces its CBOR byte for byte (gzip output may differ by
  * engine, so the stored bytes aren't compared).
  *
- * The fixture is made by this file:
+ * The fixtures are made by this file, which writes any that is missing:
  *
  *   KVGIT_WRITE_GITHUB_FIXTURE=1 npx vitest run tests/github-format.test.ts
  */
 
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { Encoder } from 'cbor-x'
 import { describe, expect, it } from 'vitest'
 import { Memory } from '../src/backends/memory'
 import { FakeGithub } from '../src/github/fake'
@@ -32,6 +36,8 @@ import { sha256Hex } from '../src/versioned/layout'
 interface Fixture {
   description: string
   branch: string
+  /** Those of the pack's commits it has as records alone (format 3). */
+  expired?: string[]
   /** The commits the pack carries, parents first. */
   commits: Array<{ hash: string; parents: string[] }>
   /** Every key and value (base64) at the head. */
@@ -45,7 +51,8 @@ interface Fixture {
   blobs: Record<string, string>
 }
 
-const FIXTURE = new URL('./fixtures/github-format-2.json', import.meta.url)
+const fixture = (format: number): URL =>
+  new URL(`./fixtures/github-format-${format}.json`, import.meta.url)
 const enc = new TextEncoder()
 const b64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base64')
 const unb64 = (text: string): Uint8Array => new Uint8Array(Buffer.from(text, 'base64'))
@@ -71,13 +78,12 @@ async function refsFor(value: Uint8Array): Promise<Map<string, ValueRef>> {
   return new Map([[sha, [sha, value.length, [await gitBlobSha1(value)]]]])
 }
 
-async function build(): Promise<Fixture> {
+async function build(format: 2 | 3): Promise<Fixture> {
   let clock = 1_700_000_000.25
   const branch = 'golden'
   const store = new Memory()
-  const wt = await (await Repo.open(store, { now: () => clock })).worktree(branch, {
-    create: true,
-  })
+  const repo = await Repo.open(store, { now: () => clock })
+  const wt = await repo.worktree(branch, { create: true })
   wt.set('notes/hello.txt', enc.encode('hello, world\n'))
   wt.set('héllo/ünïcode', enc.encode('ü'))
   await wt.commit({ info: { tool: 'file_write', t: 1.5, nested: { list: [1, 'x', null] } } })
@@ -90,6 +96,16 @@ async function build(): Promise<Fixture> {
   await wt.delete('héllo/ünïcode')
   wt.set('notes/hello.txt', enc.encode('hello again\n'))
   await wt.commit({ info: { tool: 'edit' } })
+  if (format === 3) {
+    const kept = wt.head
+    for (const n of [1, 2, 3]) {
+      clock += 1
+      wt.set('n', enc.encode(`${n}`))
+      await wt.commit()
+    }
+    const all = { olderThan: 0, keep: [kept], minAge: 0 }
+    expect(await repo.expire(all)).toBe(3)
+  }
 
   const commits = await collect(walkDelta(store, { want: wt.head }))
   const refs = await refsFor(PHOTO)
@@ -117,8 +133,13 @@ async function build(): Promise<Fixture> {
   }
   return {
     description:
-      'A format-2 branch: its manifest, the one pack it lists, and the blob of the value the pack keeps outside it. Decoding the pack (resolving the value) and applying its commits gives `state` at `manifest.head`; encoding those commits, with the same value kept out, gives `packCbor` exactly.',
+      format === 3
+        ? 'As github-format-2.json, with commits whose contents had expired where they were pushed from: `expired` lists them.'
+        : 'A format-2 branch: its manifest, the one pack it lists, and the blob of the value the pack keeps outside it. Decoding the pack (resolving the value) and applying its commits gives `state` at `manifest.head`; encoding those commits, with the same value kept out, gives `packCbor` exactly.',
     branch,
+    ...(format === 3 && {
+      expired: commits.filter((c) => c.expiredRoot !== undefined).map((c) => c.hash),
+    }),
     commits: commits.map((c) => ({ hash: c.hash, parents: [...c.parents] })),
     state: await stateOf(store, branch),
     manifest,
@@ -129,17 +150,21 @@ async function build(): Promise<Fixture> {
 }
 
 if (process.env.KVGIT_WRITE_GITHUB_FIXTURE) {
-  writeFileSync(FIXTURE, `${JSON.stringify(await build(), null, 2)}\n`)
+  for (const format of [2, 3] as const) {
+    if (existsSync(fixture(format))) continue
+    writeFileSync(fixture(format), `${JSON.stringify(await build(format), null, 2)}\n`)
+  }
 }
 
-const golden = JSON.parse(readFileSync(FIXTURE, 'utf8')) as Fixture
-const blobs = new Map(Object.entries(golden.blobs).map(([sha, text]) => [sha, unb64(text)]))
-const resolve = async ([, , parts]: ValueRef): Promise<Uint8Array> => {
-  const [only] = parts.map((sha) => blobs.get(sha) as Uint8Array)
-  return only as Uint8Array
-}
+describe.each([2, 3])('GitHub sync format %i, golden', (format) => {
+  const golden = JSON.parse(readFileSync(fixture(format), 'utf8')) as Fixture
+  const blobs = new Map(Object.entries(golden.blobs).map(([sha, text]) => [sha, unb64(text)]))
+  const resolve = async ([, , parts]: ValueRef): Promise<Uint8Array> => {
+    const [only] = parts.map((sha) => blobs.get(sha) as Uint8Array)
+    return only as Uint8Array
+  }
+  const expired = golden.expired ?? []
 
-describe('GitHub sync format 2, golden', () => {
   it('the manifest names the pack by its size, SHA-256 and git blob SHA', async () => {
     const pack = unb64(golden.pack)
     const [entry] = golden.manifest.packs
@@ -164,6 +189,15 @@ describe('GitHub sync format 2, golden', () => {
     const applied = await applyWire(store, pack.commits, { createBranch: golden.branch })
     expect(applied.head).toBe(golden.manifest.head)
     expect(await stateOf(store, golden.branch)).toEqual(golden.state)
+    const repo = await Repo.open(store)
+    for (const { hash } of golden.commits) {
+      expect((await repo.getCommit(hash)).expired).toBe(expired.includes(hash))
+    }
+    // The pack says which it is, so that a reader of format 2 alone
+    // refuses what it can't replay.
+    const cbor = new Encoder({ useRecords: false, mapsAsObjects: true })
+    expect(cbor.decode(unb64(golden.packCbor)).format).toBe(format)
+    expect(expired.length > 0).toBe(format === 3)
   })
 
   it('a writer encodes those commits to the same CBOR', async () => {

@@ -9,6 +9,7 @@ export { GithubError, type GithubErrorKind } from './errors'
 export { gitBlobSha1 } from './git-hash'
 export {
   MANIFEST_PATH,
+  EXPIRED_PACK_FORMAT,
   PACK_FORMAT,
   PACKS_DIR,
   PackRemote,
