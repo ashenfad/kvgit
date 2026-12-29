@@ -313,7 +313,7 @@ Finding the common ancestor costs a few batched reads however long the history: 
 
 #### Going back and merging again
 
-A branch moves only forward, so code that goes back to an earlier commit by writing its state as a new one leaves everything merged in between in the branch's history. The next merge from the same source then brings only what is newer, and the work that was stepped off never returns.
+`reset` moves a branch back, and later merges work as they do in git. The commits it leaves are then in the branch's history no longer, and a sweep may take them. To keep them, write the earlier commit's state as a new commit instead. Everything merged in between then still counts as merged: the next merge from the same source brings only what is newer, and the work that was stepped off never returns.
 
 Say which commits went back, and history reads as git reads it after a reset: each counts as made on the commit it restored and on nothing else.
 
