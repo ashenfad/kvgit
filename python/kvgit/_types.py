@@ -113,6 +113,10 @@ class RestoreRule:
     A commit fits when its info names a commit under ``to``, holds each
     field of ``has`` with that value, and holds none of ``lacks``. The
     first rule that fits decides.
+
+    The commit named should be in the history of the one that restored
+    it. Nothing else keeps it: a sweep takes a commit no branch or tag
+    reaches, whatever a rule says of it.
     """
 
     to: str

@@ -94,6 +94,32 @@ def test_an_expiry_keeps_every_base_in_both_readings(seed):
             assert not repo.get_commit(base).expired
 
 
+@pytest.mark.parametrize(
+    "held, fits",
+    [
+        ({"b": [{"y": 1, "x": 2}], "a": 1}, True),
+        ({"b": [{"y": 1, "x": 3}], "a": 1}, False),
+        ({"b": [{"y": 1, "x": 2}]}, False),
+        ({"b": [{"y": 1, "x": 2}], "a": 1, "c": 1}, False),
+        ({"b": [{"y": 1, "x": 2}, 1], "a": 1}, False),
+    ],
+)
+def test_a_rule_matches_objects_whatever_their_key_order(held, fits):
+    rules = [RestoreRule("to", has={"mark": {"a": 1, "b": [{"x": 2, "y": 1}]}})]
+    repo = Repo(Memory(), codec="bytes")
+    wt = repo.worktree("main", create=True)
+    wt["k"] = b"1"
+    wt.commit()
+    first = wt.head
+    wt["k"] = b"2"
+    wt.commit()
+    later = wt.head
+    wt["k"] = b"1"
+    wt.commit(info={"to": first, "mark": held})
+    base = repo.merge_base(wt.head, later, restores=rules)
+    assert base == (first if fits else later)
+
+
 def test_a_merge_from_a_named_base():
     repo = Repo(Memory(), codec="bytes")
     main = repo.worktree("main", create=True)
