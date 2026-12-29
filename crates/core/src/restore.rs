@@ -9,8 +9,10 @@
 //! and on nothing else, so what it stepped off isn't behind it.
 //!
 //! This is a way to read history, not a record of it: no commit, hash or
-//! generation differs for it. A restored commit is one of the restoring
-//! commit's ancestors, so stored generations order this reading too.
+//! generation differs for it. A restored commit should be one of the
+//! restoring commit's ancestors, so whatever keeps the one keeps the
+//! other. One that isn't is read the same way, but a sweep goes by
+//! history as stored, and takes it once nothing else reaches it.
 
 use crate::error::Error;
 use crate::history::load_records;
@@ -33,13 +35,30 @@ pub struct Restore {
 
 impl Restore {
     fn target<'v>(&self, info: &'v Value) -> Option<&'v str> {
-        let marked = self.has.iter().all(|(k, v)| info.get(k) == Some(v))
+        let marked = self
+            .has
+            .iter()
+            .all(|(k, v)| info.get(k).is_some_and(|held| same(held, v)))
             && self.lacks.iter().all(|k| info.get(k).is_none());
         if marked {
             info.get(&self.to)?.as_str()
         } else {
             None
         }
+    }
+}
+
+/// Whether two values are the same JSON, whatever order their objects'
+/// keys were written in.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len() && x.iter().all(|(k, v)| b.get(k).is_some_and(|w| same(v, w)))
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(v, w)| same(v, w))
+        }
+        _ => a == b,
     }
 }
 

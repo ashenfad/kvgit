@@ -326,7 +326,7 @@ if base != theirs:  # else already merged
     wt.merge(commit=theirs, base=base)
 ```
 
-`RestoreRule(to, has={}, lacks=())` fits a commit whose info names a commit under `to`, holds every field of `has` with that value, and holds none of `lacks`; the first rule that fits decides. Pass the same rules to [`expire`](#expiry), or it may take a commit such a merge starts from.
+`RestoreRule(to, has={}, lacks=())` fits a commit whose info names a commit under `to`, holds every field of `has` with that value, and holds none of `lacks`; the first rule that fits decides. The commit named should be in the history of the one that restored it: a sweep takes a commit no branch or tag reaches, whatever a rule says of it. Pass the same rules to [`expire`](#expiry), or it may take a commit such a merge starts from.
 
 #### `apply(base, target, **options) -> MergeResult`
 
