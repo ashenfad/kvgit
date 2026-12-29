@@ -20,6 +20,7 @@ pub mod machine;
 pub mod merge;
 pub mod ops;
 pub mod refs;
+pub mod restore;
 pub mod store;
 pub mod synced;
 pub mod text;

@@ -13,6 +13,7 @@ from ._types import (
     MergePolicy,
     MergeResult,
     Resolution,
+    RestoreRule,
     TagInfo,
 )
 from .content_types import MergeFn, counter, last_writer_wins, text_merge
@@ -73,6 +74,7 @@ __all__ = [
     "RawSnapshot",
     "Repo",
     "Resolution",
+    "RestoreRule",
     "Snapshot",
     "Status",
     "StorageVersionError",

@@ -100,6 +100,26 @@ class TagInfo:
 
 
 @dataclass(frozen=True)
+class RestoreRule:
+    """How a caller's commits say they put an earlier state back.
+
+    A branch moves only forward, so going back is a new commit holding
+    an old one's state, and what was merged in between still counts as
+    merged. With a rule for such commits, :meth:`Repo.merge_base` and
+    :meth:`Repo.expire` read each as made on the commit it restored and
+    nothing else, as git reads a branch after a reset.
+
+    A commit fits when its info names a commit under ``to``, holds each
+    field of ``has`` with that value, and holds none of ``lacks``. The
+    first rule that fits decides.
+    """
+
+    to: str
+    has: Mapping[str, Any] = field(default_factory=dict)
+    lacks: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class MergeResult:
     """What a commit, merge, or applied change did. Truthy when it landed.
 

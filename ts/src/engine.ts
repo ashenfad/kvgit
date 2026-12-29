@@ -43,6 +43,7 @@ export interface EngineMergeOptions extends EngineRules {
   onConflict?: 'raise' | 'abandon'
   postCheck?: PostCheck
   fastForward?: boolean
+  base?: string
 }
 
 let noMemo: NodeMemo | null = null
@@ -256,8 +257,8 @@ export class Engine {
     })
   }
 
-  /** Merge `theirs` into the branch, or, given `from`, apply the
-   *  change from `from` to `theirs`; see `Worktree.merge` and
+  /** Merge `theirs` into the branch, from `opts.base` if given, or,
+   *  given `from`, apply the change from `from` to `theirs`; see `Worktree.merge` and
    *  `Worktree.apply`. */
   merge(theirs: string, from: string | null, opts: EngineMergeOptions): Promise<MergeResult> {
     return this.#exclusive(async () => {
@@ -269,6 +270,7 @@ export class Engine {
         ours: this.#head,
         theirs,
         from,
+        base: opts.base ?? null,
         fastForward: from === null && opts.fastForward !== false,
         onConflict,
         ...lowered(hosted, opts),

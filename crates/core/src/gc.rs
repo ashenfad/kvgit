@@ -48,6 +48,7 @@ use crate::layout::{
 };
 use crate::lease::{GC_WAIT_POLL, lease_expiry, released, stamp_version_at_least, wait_for_gc};
 use crate::machine::{Cas, Io, Write};
+use crate::restore::restored;
 use crate::store::{dumps, loads_str, safe_loads};
 use crate::tree::{Shape, beyond_many, walk_many};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -503,11 +504,16 @@ async fn sweep(
         .map(|k| k[ADDED_PREFIX.len()..].to_string())
         .collect();
     let mut expired = expired_commits(io).await?;
+    let live: Vec<String> = marks.commits.iter().cloned().collect();
+    let mut back = HashMap::new();
     let mut expiring = match &args.expire {
-        Some(e) => expire::choose(io, e, now, &tips, &marks.commits, &parents, &expired).await?,
+        Some(e) => {
+            back = restored(io, &live, &e.restores).await?;
+            let live = &marks.commits;
+            expire::choose(io, e, now, &tips, live, &parents, &back, &expired).await?
+        }
         None => BTreeMap::new(),
     };
-    let live: Vec<String> = marks.commits.iter().cloned().collect();
     let mut by_tree = HashSet::new();
     let mut unlisted = Vec::new();
     loop {
@@ -694,6 +700,7 @@ async fn sweep(
         kept,
         known: &mut known,
         parents: &mut parents,
+        back,
     };
     if removal.is_empty() {
         return Ok(Swept::default());
@@ -861,6 +868,9 @@ struct Seen<'a> {
     kept: Vec<String>,
     known: &'a mut HashSet<String>,
     parents: &'a mut HashMap<String, Vec<String>>,
+    /// What each live commit that restored another restored, by the
+    /// rules of an expiry's caller.
+    back: HashMap<String, String>,
 }
 
 /// Remove in pieces, each under the lease, which is given up between
@@ -1093,9 +1103,11 @@ async fn recheck(
         needed.extend(built_on);
         let now: HashSet<String> = tips.iter().cloned().collect();
         if now != seen.tips {
+            let back = restored(io, &joined, &expire.restores).await?;
+            seen.back.extend(back);
             seen.marks.commits.extend(joined);
             let live = &seen.marks.commits;
-            needed.extend(expire::merge_bases(&tips, live, seen.parents));
+            needed.extend(expire::bases(&tips, live, seen.parents, &seen.back));
             seen.tips = now;
         }
         needed.extend(tips);

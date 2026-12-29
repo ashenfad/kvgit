@@ -22,6 +22,7 @@ from kvgit import (
     KvgitError,
     MergeChoice,
     Repo,
+    RestoreRule,
     Snapshot,
     Worktree,
     _engine,
@@ -118,6 +119,14 @@ def rules(step: dict) -> dict[str, Any]:
     if "default_merge" in step:
         out["default_merge"] = RULES[step["default_merge"]]
     return out
+
+
+def restores(step: dict) -> list[RestoreRule]:
+    """The restore rules a step names."""
+    return [
+        RestoreRule(r["to"], has=r.get("has", {}), lacks=tuple(r.get("lacks", ())))
+        for r in step.get("restores", [])
+    ]
 
 
 # -- The run --
@@ -481,9 +490,13 @@ class Run:
 
     def op_commit(self, step: dict) -> Any:
         options: dict[str, Any] = {}
-        for field in ("info", "on_moved", "on_conflict"):
+        for field in ("on_moved", "on_conflict"):
             if field in step:
                 options[field] = step[field]
+        if "info" in step:
+            # A field that is a variable is its value: a commit's info may
+            # name another commit.
+            options["info"] = {k: self.arg(v) for k, v in step["info"].items()}
         if "keys" in step:
             options["keys"] = set(step["keys"])
         return self.wt(step).commit(**options, **rules(step))
@@ -493,6 +506,8 @@ class Run:
         for field in ("info", "on_conflict", "fast_forward"):
             if field in step:
                 options[field] = step[field]
+        if "base" in step:
+            options["base"] = self.arg(step["base"])
         return self.wt(step).merge(**self.ref(step), **options, **rules(step))
 
     def _apply_options(self, step: dict) -> dict[str, Any]:
@@ -574,12 +589,15 @@ class Run:
         return self.repo(step).diff(self.arg(step["a"]), self.arg(step["b"]))
 
     def op_merge_base(self, step: dict) -> str | None:
-        return self.repo(step).merge_base(self.arg(step["a"]), self.arg(step["b"]))
+        return self.repo(step).merge_base(
+            self.arg(step["a"]), self.arg(step["b"]), restores=restores(step)
+        )
 
     def op_expire(self, step: dict) -> int:
         return self.repo(step).expire(
             older_than=step["older_than"],
             keep=[self.arg(c) for c in step.get("keep", [])],
+            restores=restores(step),
             min_age=step.get("min_age", 3600),
         )
 

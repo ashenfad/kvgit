@@ -15,6 +15,7 @@ use crate::keyset::Entry;
 use crate::layout::{commit_root, commit_time, expired_key, info_key, parent_commit, parent_gens};
 use crate::machine::Io;
 use crate::merge::Change;
+use crate::restore::{Restore, restored, target_generations};
 use crate::store::safe_loads;
 use crate::tree::{self, Shape};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -167,22 +168,44 @@ pub async fn generations(
     Ok(commits.iter().map(|c| known[c]).collect())
 }
 
+/// The records a search for a common ancestor steps by: those of
+/// `commits`, where one that restored another commit reads as made on
+/// that one alone (see [`crate::restore`]). Generations are the stored
+/// ones either way.
+async fn load_steps(
+    io: &Io,
+    commits: &[String],
+    restores: &[Restore],
+) -> Result<HashMap<String, Record>, Error> {
+    let mut records = load_records(io, commits).await?;
+    let back = restored(io, commits, restores).await?;
+    let gens = target_generations(io, &back).await?;
+    for (c, to) in back {
+        let gens = gens[&to].map(|g| vec![g]);
+        let parents = vec![to];
+        records.insert(c, Record { parents, gens });
+    }
+    Ok(records)
+}
+
 /// The lowest common ancestor of two commits, or `None` if they share
 /// no history. When several tie for lowest (criss-cross histories), the
 /// smallest hash wins: deterministic, if arbitrary. The generations the
-/// search works out are recorded in `known`.
+/// search works out are recorded in `known`. With `restores`, history is
+/// read as [`crate::restore`] says.
 pub async fn merge_base(
     io: &Io,
     a: &str,
     b: &str,
+    restores: &[Restore],
     known: &mut HashMap<String, u64>,
 ) -> Result<Option<String>, Error> {
     if a == b {
         return Ok(Some(a.to_string()));
     }
-    match by_generation(io, a, b, known).await? {
+    match by_generation(io, a, b, restores, known).await? {
         Search::Found(base) => Ok(base),
-        Search::NoGenerations => by_walk(io, a, b).await,
+        Search::NoGenerations => by_walk(io, a, b, restores).await,
     }
 }
 
@@ -211,16 +234,24 @@ async fn by_generation(
     io: &Io,
     a: &str,
     b: &str,
+    restores: &[Restore],
     known: &mut HashMap<String, u64>,
 ) -> Result<Search, Error> {
-    let mut records = load_records(io, &[a.to_string(), b.to_string()]).await?;
+    let tips = [a.to_string(), b.to_string()];
+    let stored = load_records(io, &tips).await?;
     let mut gens: HashMap<String, u64> = HashMap::new();
     for c in [a, b] {
-        let Some(g) = records[c].generation() else {
+        // Its own, whatever it restored.
+        let Some(g) = stored[c].generation() else {
             return Ok(Search::NoGenerations);
         };
         gens.insert(c.to_string(), g);
     }
+    let mut records = if restores.is_empty() {
+        stored
+    } else {
+        load_steps(io, &tips, restores).await?
+    };
     known.extend(gens.iter().map(|(c, g)| (c.clone(), *g)));
     let mut flags: HashMap<String, u8> =
         HashMap::from([(a.to_string(), FROM_A), (b.to_string(), FROM_B)]);
@@ -240,7 +271,7 @@ async fn by_generation(
             .cloned()
             .collect();
         if !unread.is_empty() {
-            records.extend(load_records(io, &unread).await?);
+            records.extend(load_steps(io, &unread, restores).await?);
         }
         for c in &level {
             active.remove(c);
@@ -289,6 +320,7 @@ async fn by_generation(
 async fn ancestors(
     io: &Io,
     start: &str,
+    restores: &[Restore],
     parents: &mut HashMap<String, Vec<String>>,
 ) -> Result<HashSet<String>, Error> {
     let mut found = HashSet::from([start.to_string()]);
@@ -297,7 +329,8 @@ async fn ancestors(
         if parents.contains_key(&current) {
             continue;
         }
-        let ps = load_parents(io, &current).await?;
+        let mut read = load_steps(io, std::slice::from_ref(&current), restores).await?;
+        let ps = read.remove(&current).map_or(vec![], |r| r.parents);
         for p in &ps {
             if found.insert(p.clone()) {
                 stack.push(p.clone());
@@ -311,14 +344,14 @@ async fn ancestors(
 /// The lowest common ancestor from the two commits' whole histories,
 /// for history written before generations were stored: the common
 /// ancestors, less any that has another below it.
-async fn by_walk(io: &Io, a: &str, b: &str) -> Result<Option<String>, Error> {
+async fn by_walk(io: &Io, a: &str, b: &str, restores: &[Restore]) -> Result<Option<String>, Error> {
     let mut parents: HashMap<String, Vec<String>> = HashMap::new();
-    let of_a = ancestors(io, a, &mut parents).await?;
+    let of_a = ancestors(io, a, restores, &mut parents).await?;
     // One inside the other's history is the lowest outright.
     if of_a.contains(b) {
         return Ok(Some(b.to_string()));
     }
-    let of_b = ancestors(io, b, &mut parents).await?;
+    let of_b = ancestors(io, b, restores, &mut parents).await?;
     if of_b.contains(a) {
         return Ok(Some(a.to_string()));
     }

@@ -73,6 +73,12 @@ export interface WorktreeMergeOptions<V> extends WorktreeApplyOptions<V> {
   /** Fast-forward when this branch hasn't moved since the two forked
    *  (default true); false writes a merge commit regardless. */
   fastForward?: boolean
+  /** The commit to merge from in place of the common ancestor, for a
+   *  caller that knows better than the store what the two share
+   *  (`Repo.mergeBase` with `restores` finds one). What theirs changed
+   *  since it lands, and a merge commit on both is always written, even
+   *  when nothing changes or this branch already contains theirs. */
+  base?: string
 }
 
 /**
@@ -340,6 +346,7 @@ export class Worktree<V = Uint8Array> {
       ...(opts.info !== undefined && { info: opts.info }),
       ...(opts.postCheck !== undefined && { postCheck: opts.postCheck }),
       ...(opts.fastForward !== undefined && { fastForward: opts.fastForward }),
+      ...(opts.base !== undefined && { base: opts.base }),
     })
     if (result.merged) this.#cache.clear()
     return result

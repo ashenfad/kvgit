@@ -156,7 +156,7 @@ See [Tags](#tags) for the semantics.
 | `get_commit(commit)` | `Commit` | One commit's record. `UnknownCommitError` if missing. |
 | `log(*, commit=None, branch=None, tag=None, limit=None, first_parent=False)` | `Iterator[Commit]` | Commits reachable from the one starting point named, newest first. Follows every parent of a merge; `first_parent=True` follows only the line made on the branch itself. |
 | `diff(a, b)` | `DiffResult` | Keys added, removed and modified going from commit `a` to `b`, with each one's stored size on both sides. A structural diff: it reads only the parts of the two keysets that differ, and no values. |
-| `merge_base(a, b)` | `str \| None` | Lowest common ancestor, or `None` if the two share no history. Criss-cross ties go to the smallest hash. `UnknownCommitError` if either is not in the store. |
+| `merge_base(a, b, *, restores=())` | `str \| None` | Lowest common ancestor, or `None` if the two share no history. Criss-cross ties go to the smallest hash. `UnknownCommitError` if either is not in the store. `restores` reads history past commits that [put an earlier state back](#going-back-and-merging-again). |
 | `snapshot(*, commit=None, branch=None, tag=None)` | `Snapshot` | Read-only view of the commit the ref resolves to now |
 
 History ends at the empty root commit every branch starts from (`ROOT_COMMIT`, the same hash in every store). Its root is `EMPTY_ROOT`, the root of an empty keyset: a commit whose `root` equals it holds nothing.
@@ -177,12 +177,13 @@ This is the merge with the base chosen by the caller rather than found in histor
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `gc(*, min_age=3600, deep=False, wait=True, lease_ttl=60, piece_keys=None)` | `int` | Reclaim what no branch, tag or in-flight commit reaches; returns how many commits were removed |
-| `expire(*, older_than, keep=(), min_age=3600, wait=True, lease_ttl=60, piece_keys=None)` | `int` | Do that, and remove what commits older than `older_than` held, keeping their records; returns how many commits expired. See [Expiry](#expiry) |
+| `expire(*, older_than, keep=(), restores=(), min_age=3600, wait=True, lease_ttl=60, piece_keys=None)` | `int` | Do that, and remove what commits older than `older_than` held, keeping their records; returns how many commits expired. See [Expiry](#expiry) |
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `older_than` | required | Seconds a commit's contents stay after a later commit replaced it. |
 | `keep` | `()` | Commits that stay whole at any age, whether or not a branch or tag reaches them. One that isn't in the store, or has expired, is passed over. |
+| `restores` | `()` | [Rules](#going-back-and-merging-again) for the commits that put an earlier state back. The commits branches would merge from in that reading of history stay whole too. |
 | `min_age` | `3600` | Orphans younger than this many seconds survive. Policy only: any value, `0` included, is safe beside concurrent writers. |
 | `deep` | `False` | Also scan the content namespaces for anything no commit references — crash leftovers. See [`deep=True`](#deeptrue--reclaiming-commit-less-artifacts). |
 | `wait` | `True` | Wait for another sweep's lease; `False` raises [`GcBusy`](#errors) instead |
@@ -294,7 +295,7 @@ Each of these refuses with `ValueError` while changes are pending — commit or 
 | `merge_fns`, `merge_prefixes`, `default_merge` | `None` | Rules for this call, layered over the registered ones |
 | `post_check` | `None` | `(key, merged_bytes) -> bool` over each merge-produced value; `False` files that key as conflicted. A key resolved by a [`MergeChoice`](#mergechoice) produces no new value, so nothing is checked for it. |
 
-#### `merge(*, commit=None, branch=None, tag=None, **options) -> MergeResult`
+#### `merge(*, commit=None, branch=None, tag=None, base=None, **options) -> MergeResult`
 
 Merge another branch, tag or commit into this worktree's branch: lowest common ancestor (criss-cross ties go to the smallest hash), three-way resolve, and a two-parent merge commit whose first parent is this branch's head.
 
@@ -304,8 +305,28 @@ Merge another branch, tag or commit into this worktree's branch: lowest common a
 | The branch has not moved since the fork, `fast_forward=True` (default) | `strategy="fast_forward"`: HEAD moves to theirs, no commit is written, so `info` is not recorded |
 | The branch has not moved since the fork, `fast_forward=False` | A merge commit, as below |
 | Both sides moved | `strategy="three_way"`: a merge commit |
+| `base` given | `strategy="three_way"`: a merge commit on both, always, even when nothing changes or the branch already contains theirs |
 
 Finding the common ancestor costs a few batched reads however long the history: see [Generations](#generations). Resolving reads each side's changes since the ancestor as a structural diff of the two keysets — subtrees they share are skipped by hash, one batched read per tree level — so a merge costs what changed, not the size of the keyset.
+
+`base` is a commit to merge from in place of the common ancestor. `UnknownCommitError` if it is not in the store, `ExpiredCommitError` if it has expired.
+
+#### Going back and merging again
+
+A branch moves only forward, so code that goes back to an earlier commit by writing its state as a new one leaves everything merged in between in the branch's history. The next merge from the same source then brings only what is newer, and the work that was stepped off never returns.
+
+Say which commits went back, and history reads as git reads it after a reset: each counts as made on the commit it restored and on nothing else.
+
+```python
+rules = [RestoreRule("restore_of", has={"tool": "checkout"})]
+
+wt.commit(info={"tool": "checkout", "restore_of": earlier})
+base = repo.merge_base(wt.head, theirs, restores=rules)
+if base != theirs:  # else already merged
+    wt.merge(commit=theirs, base=base)
+```
+
+`RestoreRule(to, has={}, lacks=())` fits a commit whose info names a commit under `to`, holds every field of `has` with that value, and holds none of `lacks`; the first rule that fits decides. Pass the same rules to [`expire`](#expiry), or it may take a commit such a merge starts from.
 
 #### `apply(base, target, **options) -> MergeResult`
 

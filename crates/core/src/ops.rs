@@ -16,6 +16,7 @@ use crate::layout::commit_root;
 use crate::machine::{Io, Machine};
 use crate::merge::{self, Change, Merged, Resolution, Rules};
 use crate::refs::{self, Ref};
+use crate::restore::Restore;
 use crate::store::{dumps_str, loads_str};
 use crate::synced::{self, Owner, PullPlan, PushPlan};
 use crate::version;
@@ -59,9 +60,11 @@ pub type Op = Machine<Done<Out>>;
 ///   first; answers null.
 /// - `diff {a, b}`: `{added, removed, modified}`, each a sorted list of
 ///   keys, between two commits in the store.
-/// - `merge_base {a, b, check}`: `{base, generations}`, the base or
-///   null and `[commit, generation]` pairs worked out on the way; with
-///   `check`, both commits must be in the store.
+/// - `merge_base {a, b, check, restores?}`: `{base, generations}`, the
+///   base or null and `[commit, generation]` pairs worked out on the
+///   way; with `check`, both commits must be in the store. `restores`,
+///   a list of `{to, has, lacks}`, says which commits read as made
+///   on the one they restored ([`crate::restore`]).
 /// - `ancestry_delta {want, have}`: `[commit, parents]` for each commit
 ///   reachable from `want` and from none of `have`, a list; `want`'s
 ///   side must be in the store.
@@ -101,7 +104,7 @@ pub type Op = Machine<Done<Out>>;
 ///   with `stamp`, stamp a fresh one. Null.
 /// - `gc {min_age, deep, wait, lease_ttl, piece_keys?}`: the number of commits swept,
 ///   after the same check, which stamps nothing.
-/// - `expire {older_than, keep, min_age, wait, lease_ttl, piece_keys?}`:
+/// - `expire {older_than, keep, restores?, min_age, wait, lease_ttl, piece_keys?}`:
 ///   the number of commits whose contents expired, after the same check.
 /// - `reset_branch {name, target}`: whether the branch moved; false when
 ///   `target` isn't in the store.
@@ -289,6 +292,31 @@ fn number(args: &Value, name: &str) -> Result<Option<u64>, Error> {
         Value::Int(n) if *n >= 0 => Ok(Some(*n as u64)),
         _ => Err(Error::Invalid(format!("{name:?} isn't a count"))),
     }
+}
+
+/// How the caller's info marks commits that restored another: a list of
+/// `{to, has, lacks}`, none when absent.
+fn restores(args: &Value) -> Result<Vec<Restore>, Error> {
+    let invalid = || Error::Invalid("\"restores\" isn't a list of rules".into());
+    let rules = match args.get("restores") {
+        None | Some(Value::Null) => return Ok(vec![]),
+        Some(Value::Array(rules)) => rules,
+        Some(_) => return Err(invalid()),
+    };
+    rules
+        .iter()
+        .map(|rule| {
+            let has = match arg(rule, "has")? {
+                Value::Object(fields) => fields.clone(),
+                _ => return Err(invalid()),
+            };
+            Ok(Restore {
+                to: text(rule, "to")?.to_string(),
+                has,
+                lacks: texts(rule, "lacks")?,
+            })
+        })
+        .collect()
 }
 
 /// The keyset root of a commit that must be in the store, unexpired.
@@ -550,7 +578,7 @@ async fn run(io: &Io, name: &str, args: &Value, notes: &mut Notes) -> Result<Val
                 }
             }
             let mut known = HashMap::new();
-            let base = history::merge_base(io, a, b, &mut known).await?;
+            let base = history::merge_base(io, a, b, &restores(args)?, &mut known).await?;
             let mut generations: Vec<(String, u64)> = known.into_iter().collect();
             generations.sort();
             Value::Object(vec![
@@ -789,6 +817,7 @@ async fn run(io: &Io, name: &str, args: &Value, notes: &mut Notes) -> Result<Val
                     Some(Expire {
                         older_than: seconds(args, "older_than")?,
                         keep: texts(args, "keep")?,
+                        restores: restores(args)?,
                     })
                 },
                 wait: flag(args, "wait")?,

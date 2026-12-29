@@ -25,6 +25,7 @@ use crate::layout::{
     commit_root, commit_time, expired_key, sync_head, sync_heads_of, sync_mark,
 };
 use crate::machine::Io;
+use crate::restore::Restore;
 use crate::store::{loads_str, safe_loads};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -37,9 +38,39 @@ pub struct Expire {
     /// Commits that keep it whatever their age, whether or not anything
     /// reaches them: the sweep takes them for tips.
     pub keep: Vec<String>,
+    /// How the caller's info marks commits that restored another. A
+    /// commit two tips would merge from stays whole in either reading of
+    /// history: the store's, and the one [`crate::restore`] describes.
+    pub restores: Vec<Restore>,
 }
 
 type Parents = HashMap<String, Vec<String>>;
+
+/// `parents` with each commit in `back` made on the one it restored, for
+/// those whose restored commit is live as well.
+fn read_back(parents: &Parents, back: &HashMap<String, String>, live: &HashSet<String>) -> Parents {
+    let mut out = parents.clone();
+    for (c, to) in back.iter().filter(|(_, to)| live.contains(*to)) {
+        out.insert(c.clone(), vec![to.clone()]);
+    }
+    out
+}
+
+/// Every commit two of `tips` would merge from, in the store's reading
+/// of history and in the caller's, `back` being what each commit that
+/// restored one restored.
+pub fn bases(
+    tips: &[String],
+    live: &HashSet<String>,
+    parents: &Parents,
+    back: &HashMap<String, String>,
+) -> HashSet<String> {
+    let mut out = merge_bases(tips, live, parents);
+    if !back.is_empty() {
+        out.extend(merge_bases(tips, live, &read_back(parents, back, live)));
+    }
+    out
+}
 
 /// The live commits to expire, each with its tree's root. A commit stays
 /// whole while it was the latest at some moment in the last
@@ -49,6 +80,7 @@ type Parents = HashMap<String, Vec<String>>;
 /// at any age (heads, tags, commits in flight and those the caller
 /// keeps), as do every commit two of them would merge from and those
 /// [`set_aside`]. A commit that holds nothing never expires.
+#[allow(clippy::too_many_arguments)]
 pub async fn choose(
     io: &Io,
     args: &Expire,
@@ -56,12 +88,13 @@ pub async fn choose(
     tips: &[String],
     live: &HashSet<String>,
     parents: &Parents,
+    back: &HashMap<String, String>,
     expired: &HashSet<String>,
 ) -> Result<BTreeMap<String, String>, Error> {
     let all: Vec<String> = live.iter().cloned().collect();
     let mut keep = recent(io, &all, now - args.older_than, parents).await?;
     keep.extend(tips.iter().cloned());
-    keep.extend(merge_bases(tips, live, parents));
+    keep.extend(bases(tips, live, parents, back));
     keep.extend(set_aside(io, parents).await?);
     let old: Vec<String> = all
         .into_iter()
@@ -108,7 +141,8 @@ pub async fn set_aside(io: &Io, parents: &Parents) -> Result<HashSet<String>, Er
 
 /// Every commit that is a best common ancestor of two of `tips`: one
 /// both descend from, with no child both descend from too. Merging any
-/// two of them reads its tree.
+/// two of them reads its tree. A commit's parents are those `parents`
+/// gives, which need not be the ones it records.
 ///
 /// Each commit's set of the tips that descend from it is the union of
 /// its children's, found children first; most commits have one child,

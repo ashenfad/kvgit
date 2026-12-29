@@ -89,7 +89,7 @@ from typing import Any
 
 from . import _core
 from ._drive import drive, missing_value, steps
-from ._types import TagInfo
+from ._types import RestoreRule, TagInfo
 from .kv.base import KVStore
 
 PARENT_COMMIT = "__parent_commit__%s"
@@ -287,6 +287,11 @@ def _call(
         sleep=time.sleep,
         now=now,
     )
+
+
+def lowered_restores(restores: Iterable[RestoreRule]) -> list[dict[str, Any]]:
+    """Restore rules as the core takes them."""
+    return [{"to": r.to, "has": dict(r.has), "lacks": list(r.lacks)} for r in restores]
 
 
 def _stream(
@@ -683,6 +688,7 @@ def expire(
     store: KVStore,
     older_than: float,
     keep: Iterable[str] = (),
+    restores: Iterable[RestoreRule] = (),
     *,
     min_age: float = 3600,
     wait: bool = True,
@@ -706,6 +712,7 @@ def expire(
         now,
         older_than=older_than,
         keep=list(keep),
+        restores=lowered_restores(restores),
         min_age=min_age,
         wait=wait,
         lease_ttl=lease_ttl,

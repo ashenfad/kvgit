@@ -1026,10 +1026,11 @@ mod _core {
 
         /// A merge of `theirs` into the branch at `ours`, or, given
         /// `from_`, an apply of the change from `from_` to `theirs`.
+        /// `base` is a merge's own base, in place of the common ancestor.
         #[staticmethod]
         #[allow(clippy::too_many_arguments)]
         #[pyo3(signature = (
-            branch, ours, theirs, from_, fast_forward, info, on_conflict, merge_fns,
+            branch, ours, theirs, from_, base, fast_forward, info, on_conflict, merge_fns,
             merge_prefixes, default_merge, post_check, recover, stamped, roots, generations,
         ))]
         fn merge(
@@ -1037,6 +1038,7 @@ mod _core {
             ours: String,
             theirs: String,
             from_: Option<String>,
+            base: Option<String>,
             fast_forward: bool,
             info: Option<&Bound<'_, PyAny>>,
             on_conflict: &str,
@@ -1054,6 +1056,7 @@ mod _core {
                 ours,
                 theirs,
                 from: from_,
+                base,
                 fast_forward,
                 shape: kvgit_core::keyset::shape(),
                 rules: rules_of(merge_fns, &merge_prefixes, default_merge)?,

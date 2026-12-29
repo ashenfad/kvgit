@@ -208,6 +208,25 @@ export type MergeFn<T = unknown> = (
 /** Optional commit-level metadata, as a commit records it. */
 export type CommitInfo = Record<string, unknown>
 
+/**
+ * How a caller's commits say they put an earlier state back.
+ *
+ * A branch moves only forward, so going back is a new commit holding an
+ * old one's state, and what was merged in between still counts as
+ * merged. With a rule for such commits, `Repo.mergeBase` and
+ * `Repo.expire` read each as made on the commit it restored and nothing
+ * else, as git reads a branch after a reset.
+ *
+ * A commit fits when its info names a commit under `to`, holds each
+ * field of `has` with that value, and holds none of `lacks`. The first
+ * rule that fits decides.
+ */
+export interface RestoreRule {
+  to: string
+  has?: CommitInfo
+  lacks?: readonly string[]
+}
+
 // ---------------------------------------------------------------------------
 // Sync / wire
 // ---------------------------------------------------------------------------

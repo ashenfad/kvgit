@@ -15,7 +15,7 @@ import { type Codec, type CodecName, bytesCodec, resolveCodec } from './codec'
 import { core } from './core'
 import { Engine } from './engine'
 import { BranchExistsError, UnknownTagError } from './errors'
-import type { CommitInfo, DiffResult, KVStore } from './types'
+import type { CommitInfo, DiffResult, KVStore, RestoreRule } from './types'
 import { DEFAULT_VALUE_CACHE_BYTES, ValueCache } from './valueCache'
 import { cacheOf, cacheStore, callCore, missingValue, streamCore } from './versioned/drive'
 import {
@@ -28,6 +28,7 @@ import {
   expireStore,
   gcStore,
   headOf,
+  loweredRestores,
   repairHead,
 } from './versioned/kv'
 import { ROOT_COMMIT } from './versioned/layout'
@@ -268,10 +269,18 @@ export class Repo<V = Uint8Array> {
    * The lowest common ancestor of two commits, or null if they share no
    * history: the base a merge of the two would use.
    *
+   * With `restores`, a commit that restored an earlier one counts as
+   * made on that one alone (see `RestoreRule`), so what it stepped off
+   * is not shared. `Worktree.merge` takes the answer as `base`.
+   *
    * @throws UnknownCommitError if either commit is not in the store.
    */
-  async mergeBase(a: string, b: string): Promise<string | null> {
-    const args = { a, b, check: true }
+  async mergeBase(
+    a: string,
+    b: string,
+    opts: { restores?: Iterable<RestoreRule> } = {},
+  ): Promise<string | null> {
+    const args = { a, b, check: true, restores: loweredRestores(opts.restores) }
     const found = await callCore('merge_base', args, { store: this.store, now: this.now })
     return (found as { base: string | null }).base
   }
@@ -310,7 +319,9 @@ export class Repo<V = Uint8Array> {
    * is there. Branch heads and the heads before them, tags, commits in
    * flight, the commits two branches or tags would merge from, what a
    * synced branch has yet to send, and the commits in `keep` stay whole
-   * at any age.
+   * at any age. A caller that merges from the base `mergeBase` finds
+   * with `restores` passes the same rules here, and those bases stay
+   * whole too.
    *
    * An expired commit keeps its hash, parents, time, info and root, so
    * `log` and `mergeBase` read on through it, with `expired` true.
