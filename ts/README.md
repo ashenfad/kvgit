@@ -239,7 +239,8 @@ keeps their records. A commit's contents stay until `olderThan` seconds
 after a later commit replaced it; branch heads, tags, the commits two
 branches would merge from and those in `keep` stay whole at any age. An
 expired commit still reads in `log` and `mergeBase`, with `expired` true,
-and opening it throws `ExpiredCommitError`. The first one stamps the store
+and opening it throws `ExpiredCommitError`. It still syncs, as its records;
+a store that has it whole keeps its contents. The first one stamps the store
 so that kvgit before 0.6 refuses to open it. If you merge from bases that
 `mergeBase(a, b, { restores })` finds, pass `restores` here too, or one may
 expire. See

@@ -26,6 +26,7 @@
  * movement.
  */
 
+import { ExpiredCommitError } from '../errors'
 import type { KVStore, WireCommit } from '../types'
 import { callCore } from '../versioned/drive'
 import { rejectReservedBranch } from '../versioned/refs'
@@ -92,7 +93,12 @@ export async function pullBranch(
   if (plan.status !== null || remoteHead === null) {
     return { status: plan.status ?? 'up-to-date', branch, localHead, remoteHead, transferred: 0 }
   }
-  const applied = await applyWire(store, remote.fetch(remoteHead, plan.have))
+  const applied = await applyWire(store, remote.fetch(remoteHead, plan.have)).catch((err) => {
+    if (!(err instanceof ExpiredCommitError)) throw err
+    // A commit made on one that has expired here, by a sender that took
+    // it to be whole. The history from its start fills it in.
+    return applyWire(store, remote.fetch(remoteHead, []))
+  })
   const done = (await call('pull_finish', store, {
     branch,
     remote: remoteArg(remote),

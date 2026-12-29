@@ -12,7 +12,8 @@
  * Requirements on the stream (which `walkDelta` guarantees):
  * - topological order: every parent precedes its children, except
  *   parents already present in the store (the receiver's frontier)
- * - complete deltas relative to each commit's first parent
+ * - complete deltas relative to each commit's first parent, or to the
+ *   `base` it names, which must be whole here
  *
  * Idempotency: commits are content-addressed, so a commit whose
  * records already exist is skipped wholesale. Re-applying a stream is
@@ -60,9 +61,14 @@ export interface ApplyWireResult {
 /**
  * Apply a stream of wire commits to `store`.
  *
+ * A commit sent as expired (`expiredRoot`) is stored so, and stamps the
+ * store as one with expired commits, unless the store has it: contents
+ * here are never lost to a transfer.
+ *
  * Throws on: storage-version mismatch, a parent missing both from the
- * stream-so-far and the store, a failed integrity check, or a
- * `createBranch` collision. Already-applied commits stay applied if a
+ * stream-so-far and the store, a failed integrity check, a commit sent
+ * as changes from one whose contents have expired here
+ * (`ExpiredCommitError`), or a `createBranch` collision. Already-applied commits stay applied if a
  * later commit throws — they're valid, content-addressed history.
  */
 export async function applyWire(
@@ -93,6 +99,8 @@ export async function applyWire(
       info: wc.info ?? null,
       updates,
       removals: [...wc.removals],
+      base: wc.base ?? null,
+      expired_root: wc.expiredRoot ?? null,
     }
     // Written or already here, it is marked in flight until the head
     // that names it is published.

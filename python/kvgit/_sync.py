@@ -22,7 +22,7 @@ from typing import Any, Literal, Protocol
 from . import _core
 from ._drive import drive, missing_value
 from ._store import _call, _new_lease_owner, _stream, blob_key
-from .errors import BranchExistsError
+from .errors import BranchExistsError, ExpiredCommitError
 from .kv.base import KVStore
 
 SyncStatus = Literal[
@@ -50,6 +50,14 @@ class WireCommit:
     updates: dict[str, bytes] = field(default_factory=dict)
     #: Each key in the first parent's keyset and not in this one's.
     removals: frozenset[str] = frozenset()
+    #: The commit ``updates`` and ``removals`` are changes from, where that
+    #: isn't the first parent: one the receiver has whole for certain,
+    #: named for a commit whose first parent may not be.
+    base: str | None = None
+    #: Set for a commit whose contents have expired where it was sent
+    #: from: its keyset's root, which its hash covers. It has no changes,
+    #: and is stored as expired by a receiver that lacks it.
+    expired_root: str | None = None
 
 
 @dataclass(frozen=True)
@@ -68,7 +76,8 @@ class Remote(Protocol):
 
     def fetch(self, want: str, have: Iterable[str]) -> Iterable[WireCommit]:
         """The commits reachable from ``want`` and from none of ``have``,
-        parents first."""
+        parents first. The caller has the commits ``have`` names whole,
+        and may have let go of the contents of any before them."""
         ...
 
     def push(
@@ -138,11 +147,15 @@ def walk_delta(
     store: KVStore, want: str, have: Iterable[str] = ()
 ) -> Iterator[WireCommit]:
     """The commits reachable from ``want`` and from none of ``have``,
-    parents first; of those ready to go, the oldest first.
+    parents first; of those ready to go, the oldest first. The receiver
+    must have each of ``have`` whole, as it has its branches' heads.
+
+    A commit whose contents have expired is sent as its records.
 
     Raises:
         UnknownCommitError: if the store lacks a commit on ``want``'s
             side, since a partial history can't be sent.
+        ExpiredCommitError: if ``want``'s own contents have expired.
         MissingContentError: if it lacks something one of them held.
     """
     for walked in _stream("wire_walk", store, want=want, have=list(have)):
@@ -164,6 +177,8 @@ def walk_delta(
             info=None if info is None else json.loads(info),
             updates=updates,
             removals=frozenset(walked["removals"]),
+            base=walked["base"],
+            expired_root=walked["expired_root"],
         )
 
 
@@ -178,10 +193,16 @@ def apply_wire(
     names it is published. With ``create_branch``, create that branch at
     the stream's last commit.
 
+    A commit sent as expired is stored so, and stamps the store as one
+    with expired commits, unless the store has it: contents here are
+    never lost to a transfer.
+
     Raises:
         IntegrityError: for a commit whose hash or parent generations
             don't match what it carries, or whose parent never came.
             Commits before it stay written.
+        ExpiredCommitError: for a commit sent as changes from one whose
+            contents have expired here.
         BranchExistsError: if ``create_branch`` exists.
     """
     _call("check_version", store, stamp=True)
@@ -204,6 +225,8 @@ def apply_wire(
                     for key, value in wc.updates.items()
                 ],
                 "removals": sorted(wc.removals),
+                "base": wc.base,
+                "expired_root": wc.expired_root,
             },
         )
         replayed = drive(
@@ -297,7 +320,12 @@ def pull_branch(store: KVStore, remote: Remote, branch: str) -> SyncResult:
     if plan["status"] is not None or remote_head is None:
         status = plan["status"] or "up-to-date"
         return SyncResult(status, branch, local_head, remote_head, 0)
-    applied = apply_wire(store, remote.fetch(remote_head, plan["have"]))
+    try:
+        applied = apply_wire(store, remote.fetch(remote_head, plan["have"]))
+    except ExpiredCommitError:
+        # A commit made on one that has expired here, by a sender that
+        # took it to be whole. The history from its start fills it in.
+        applied = apply_wire(store, remote.fetch(remote_head, ()))
     done = _call(
         "pull_finish",
         store,

@@ -8,7 +8,7 @@ from kvgit import (
     Repo,
     StorageVersionError,
 )
-from kvgit._sync import MemoryRemote, push_branch
+from kvgit._sync import MemoryRemote, pull_branch, push_branch
 from kvgit.kv.memory import Memory
 
 
@@ -111,6 +111,44 @@ def test_a_branch_that_syncs_still_pushes_what_it_has_not_sent(clock):
         clock.now += 10
     assert repo.expire(older_than=0) == 5
     assert push_branch(store, remote, "main").transferred == 4
-    # A remote with none of it needs all of it.
-    with pytest.raises(ExpiredCommitError):
-        push_branch(store, MemoryRemote(Memory(), id="new"), "main")
+    # A remote with none of it gets the expired commits as records.
+    new = MemoryRemote(Memory(), id="new")
+    assert push_branch(store, new, "main").status == "created"
+    there = Repo(new.store, now=clock)
+    flags = [c.expired for c in repo.log(branch="main")]
+    assert [c.expired for c in there.log(branch="main")] == flags
+    assert dict(there.snapshot(branch="main")) == dict(repo.snapshot(branch="main"))
+
+
+def test_a_pull_fills_in_what_an_older_sender_builds_on(clock):
+    sender, mine = Memory(), Memory()
+    theirs, c = _history(sender, clock)
+    remote = MemoryRemote(sender, id="r")
+    pull_branch(mine, remote, "main")
+    repo = Repo(mine, now=clock)
+    wt = repo.worktree("main")
+    wt["n"] = "later"
+    wt.commit()
+    pushed = push_branch(mine, remote, "main")
+    clock.now += 10
+    # Work on an old commit, merged there, and sent as changes from its
+    # first parent, which this store has let go of.
+    theirs.branches.create("side", at=c[2])
+    side = theirs.worktree("side")
+    side["side"] = "work"
+    side.commit()
+    main = theirs.worktree("main")
+    merged = main.merge(branch="side")
+    assert repo.expire(older_than=0, min_age=0) > 0
+    assert repo.get_commit(c[2]).expired
+
+    class Older(MemoryRemote):
+        def fetch(self, want, have):
+            have = [*have, c[2]] if have else have
+            return super().fetch(want, have)
+
+    pulled = pull_branch(mine, Older(sender, id="r"), "main")
+    assert pulled.status == "fast-forwarded"
+    assert pulled.local_head == merged.commit != pushed.local_head
+    assert not repo.get_commit(c[2]).expired
+    assert repo.snapshot(commit=side.head)["side"] == "work"

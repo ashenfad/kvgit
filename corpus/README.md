@@ -76,9 +76,9 @@ Every run of a scenario writes the same bytes:
   JSON parser in TypeScript cannot tell it from `10000000000000000`.
 
 The runners arrange this through test hooks, not public API: Python
-replaces `time` in `kvgit._store` and `kvgit._engine`, and
-`_new_lease_owner`; TypeScript passes `now` to `Repo.open` and replaces
-`leaseEnv`.
+replaces `time` in `kvgit._store`, `kvgit._engine` and `kvgit._sync`,
+and `_new_lease_owner`; TypeScript passes `now` to `Repo.open` and
+replaces `leaseEnv` and `Date.now`, which syncing reads.
 
 ## Steps
 

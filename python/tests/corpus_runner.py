@@ -1,7 +1,7 @@
 """Runs a corpus scenario (``corpus/README.md``) through kvgit's public API.
 
 The clock and lease owners are the scenario's: ``time`` in
-``kvgit._store`` and ``kvgit._engine``, and ``_new_lease_owner``, are
+``kvgit._store``, ``kvgit._engine`` and ``kvgit._sync``, and ``_new_lease_owner``, are
 replaced while it runs, so every run writes the same bytes.
 """
 
@@ -82,6 +82,7 @@ def _pinned(clock: _Clock) -> Iterator[None]:
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(_kv, "time", clock)
         mp.setattr(_engine, "time", clock)
+        mp.setattr(_sync, "time", clock)
         mp.setattr(_kv, "_new_lease_owner", lambda: next(owners))
         yield
 

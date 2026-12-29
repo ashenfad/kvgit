@@ -94,12 +94,12 @@ pub type Op = Machine<Done<Out>>;
 ///   against `have`, moving the remote's ref from `expected`.
 /// - `wire_walk {want, have}`: emits the commits reachable from `want`
 ///   and from none of `have`, parents first, each as `{hash, parents,
-///   parent_gens, time, info, updates, removals}` (see [`wire::walk`]);
-///   answers null.
+///   parent_gens, time, info, updates, removals, base, expired_root}`
+///   (see [`wire::walk`]); answers null.
 /// - `wire_replay {hash, parents, parent_gens, time, info, updates,
-///   removals}`: write one commit of such a stream, `updates` as
-///   `[key, blob, size]`, the blobs' bytes held by the host;
-///   `"applied"`, or `"present"` for one already in the store.
+///   removals, base?, expired_root?}`: write one commit of such a
+///   stream, `updates` as `[key, blob, size]`, the blobs' bytes held by
+///   the host; `"applied"`, or `"present"` for one already in the store.
 /// - `check_version {stamp}`: refuse a store of another storage layout;
 ///   with `stamp`, stamp a fresh one. Null.
 /// - `gc {min_age, deep, wait, lease_ttl, piece_keys?}`: the number of commits swept,
@@ -398,6 +398,12 @@ fn wire_commit(args: &Value) -> Result<wire::WireCommit, Error> {
             .collect::<Result<_, _>>()?,
         _ => return Err(invalid("updates")),
     };
+    let optional = |name: &str| -> Result<Option<String>, Error> {
+        match args.get(name) {
+            None => Ok(None),
+            Some(_) => Ok(opt_text(args, name)?.map(str::to_string)),
+        }
+    };
     Ok(wire::WireCommit {
         hash: text(args, "hash")?.to_string(),
         parents: texts(args, "parents")?,
@@ -409,6 +415,8 @@ fn wire_commit(args: &Value) -> Result<wire::WireCommit, Error> {
         },
         updates,
         removals: texts(args, "removals")?,
+        base: optional("base")?,
+        expired_root: optional("expired_root")?,
     })
 }
 
