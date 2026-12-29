@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **History with expired commits can be sent to a store that has none of it.** A commit whose contents have expired travels as its records, and is expired where it lands; a store that has it whole keeps its contents. So every device can call `expire` on its own schedule and go on syncing. A `WireCommit` gains `expired_root` for such a commit, and `base` for one measured from another commit than its first parent (`expiredRoot` and `base` in TypeScript); without either, a transfer is what it was. The first such record to land stamps the receiving store v5.
+- **GitHub sync: format 3 packs,** written only for a push that needs either field: one with expired history, or a merge of work that began before the last sync. kvgit before 0.7 refuses those by name ("unsupported format 3") and goes on reading every other pack. Update every device before one of them calls `expire`.
+
+### Fixed
+- **A push that folded packs failed once older commits had expired.** `PackRemote` re-encoded the packs from the local store. It now reads back what the store let go of, so folds and `repack` go on working and the repository keeps those contents.
+- **A device offline for longer than the others keep could not sync its work.** It was sent as changes from a commit they had let go of. It is now measured from one they have; a pull from an older sender takes the history again from its start.
+
 ## [0.6.1] - 2026-12-28
 
 ### Added

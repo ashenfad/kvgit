@@ -1,0 +1,73 @@
+{
+  "description": "As github-format-2.json, with commits whose contents had expired where they were pushed from: `expired` lists them.",
+  "branch": "golden",
+  "expired": [
+    "0dd30c5dce5180b953a7c76006e3b3a3fdfc89c3",
+    "b2c7de81144d14d8c20715f629f09792b11817b9",
+    "97a2f5366ff377eebff3418cb0238cdd0d0d75e4"
+  ],
+  "commits": [
+    {
+      "hash": "821bf06b4dcb406ea508a4a992eadc22f29850cd",
+      "parents": []
+    },
+    {
+      "hash": "0dd30c5dce5180b953a7c76006e3b3a3fdfc89c3",
+      "parents": ["821bf06b4dcb406ea508a4a992eadc22f29850cd"]
+    },
+    {
+      "hash": "b2c7de81144d14d8c20715f629f09792b11817b9",
+      "parents": ["0dd30c5dce5180b953a7c76006e3b3a3fdfc89c3"]
+    },
+    {
+      "hash": "5c292a483b6aca660d5e4216800947de6342019b",
+      "parents": ["b2c7de81144d14d8c20715f629f09792b11817b9"]
+    },
+    {
+      "hash": "97a2f5366ff377eebff3418cb0238cdd0d0d75e4",
+      "parents": ["5c292a483b6aca660d5e4216800947de6342019b"]
+    },
+    {
+      "hash": "8fa6ea6b02d5cd33363b35aa7d0b725026901504",
+      "parents": ["97a2f5366ff377eebff3418cb0238cdd0d0d75e4"]
+    },
+    {
+      "hash": "6c9f33b91e7a55e92f2102e063741332d822b049",
+      "parents": ["8fa6ea6b02d5cd33363b35aa7d0b725026901504"]
+    }
+  ],
+  "state": {
+    "bin/blob": "AP8B/h+L",
+    "media/photo.png": "CzBVep/E6Q4zWH2ix+wRNluApcrvFDleg6jN8hc8YYar0PUaP2SJrtP4HUJnjLHW+yBFao+02f4jSG2St9wBJktwlbrfBClOc5i94gcsUXabwOUKL1R5nsPoDTJXfKHG",
+    "n": "Mw==",
+    "notes/copy.txt": "aGVsbG8sIHdvcmxkCg==",
+    "notes/hello.txt": "aGVsbG8gYWdhaW4K"
+  },
+  "manifest": {
+    "format": 2,
+    "kernel": "ts",
+    "branch": "golden",
+    "head": "6c9f33b91e7a55e92f2102e063741332d822b049",
+    "packs": [
+      {
+        "path": "kvgit/packs/000001-6c9f33b91e7a.pack",
+        "seq": 1,
+        "base": null,
+        "tip": "6c9f33b91e7a55e92f2102e063741332d822b049",
+        "commits": 7,
+        "bytes": 818,
+        "sha256": "7ef5950d004100ed06d21431af51c2f1ad9c9406d58d280e0f99832c6d32116c",
+        "parts": ["5023b662f8edf39cc6b1af1bf07c8bf03cb8b24b"]
+      }
+    ],
+    "nextSeq": 2,
+    "meta": {
+      "title": "Golden"
+    }
+  },
+  "pack": "H4sIAAAAAAAAE5WVz45bNRSHZyiw6BOwo/Kqi2jm+O+xs6Ib2MCG1aDRCI59jidX3NwbJbdtUBWpE6qy4E14A96FPW/ABglQQhuaRBrSu7NlWb/v88++v559XGs/n9LwoH4v807aPCw400L+KEMzWz4OJVVrc9KC5L0kU40GIxAsOm2t4WhMBpfqM2qfyuL152d/n//16c8/Lj+LUTD6GoUM2FQC66izqx40FVud8zEncCxkIlQJoRr2CRgLpMjZ+E++u1s+Zo0BiX3RMSStIUMIFaW6FB26XK0pISPjE/PEfjWRtu1Hj57385YffrkdPaJbarqHt6WfTpth8dP66u6FmtBiosYqGp0rhOy4ZAdByEMkRykZIS7GVJOih8JqpGY0l25YqPH1zdvBF9It1Lh72rYjNTRTUWON8Oa7MH6kmq72bxfMZdo/o3a7werl+ptzu0sBzBaK5yJeR8jJW8KCASCIzZZs5VpiKnYvxenZD/Jew829cV+ooe9bNVa1aeXb5/NmEDVSgxrrCz9SnSwG4c2qtlkManytR2qpRhvGm9VqH3OkZDlr5sJf9/2gxqpUFJMDiCkElIC9TaVWvzlOrJUx2VKyrdFZTNH7QiaTR03odLWEavVyffXnTls2BVmi1s6xdhyLAdS+BpMqJEwmax015rSv7WTZh9r0sTZ9gfec8iG+ONQpkM7aebRYUGexNlgqNpak2UsN2VAJpljttRGfK6FzkIirONri/77D98UkQy7aHKhQCMBenNEhAiSHLME6AzrlffyTpR3im2N8+w7+rjXCzaCOirB5Tt7nvq1erSe56S5z2+ezdT8VbuhyNumH/mLW3Z6vu64fZHFZ+tkPF8Ny+HDd/zuxvfGbmY/ebUpCMtXbEGq1iCK5Vut0LBmMjYUZGBi9uH1VJws+VGWPVbn3aopzNceUGYSlIIq2lHxC3vTSJA02pGqThuyYnUVyQdDmjAk0BwS3bcpv/71ylYJQyGDYF7abzmXriZAho/FgQgLt4QD/ZGmH+O4Y3/8P/pt6nGx8dbem7oP11S87xlN/Ugdv6KlmDhn9MWO4l3Gb+ME/cZAs02wHAAA=",
+  "packCbor": "uQAGZmZvcm1hdANma2VybmVsYnRzZGJhc2X2Y3RpcHgoNmM5ZjMzYjkxZTdhNTVlOTJmMjEwMmUwNjM3NDEzMzJkODIyYjA0OWZ2YWx1ZXOGRgD/Af4fi4N4QDg4ZTc4NWY4ZWEyMDM5YzZkMTgxYjRmNTAxYWMzZjQ0NThiOTA0ZGVhMjgwZmU2NmYyZDU5MGQ3YzA5OGRiMjUYYIF4KGQxNzY3YWQ1YzE4NjkxMTBiMDY2ZjdlZjQ5ODQ3NGJmMzJjNmI3ZDdBMkEzTWhlbGxvLCB3b3JsZApMaGVsbG8gYWdhaW4KZ2NvbW1pdHOHgliBeyJoYXNoIjoiODIxYmYwNmI0ZGNiNDA2ZWE1MDhhNGE5OTJlYWRjMjJmMjk4NTBjZCIsInBhcmVudHMiOltdLCJwYXJlbnRHZW5zIjpudWxsLCJ0aW1lIjoxNzAwMDAwMDAwLjI1LCJpbmZvIjpudWxsLCJyZW1vdmFscyI6W119gIJZATN7Imhhc2giOiIwZGQzMGM1ZGNlNTE4MGI5NTNhN2M3NjAwNmUzYjNhM2ZkZmM4OWMzIiwicGFyZW50cyI6WyI4MjFiZjA2YjRkY2I0MDZlYTUwOGE0YTk5MmVhZGMyMmYyOTg1MGNkIl0sInBhcmVudEdlbnMiOlswXSwidGltZSI6MTcwMDAwMDAwMC4yNSwiaW5mbyI6eyJ0b29sIjoiZmlsZV93cml0ZSIsInQiOjEuNSwibmVzdGVkIjp7Imxpc3QiOlsxLCJ4IixudWxsXX19LCJyZW1vdmFscyI6W10sImV4cGlyZWRSb290IjoiY2Y3ZTJiNjBlMmNhMGE5MGQ1MzljZmY1NmY3ZTdmZmQ3OTNjY2IzZjg0Mzc5ODU1Y2EyYmE1NzFhNzQxZjNhNyJ9gIJY+3siaGFzaCI6ImIyYzdkZTgxMTQ0ZDE0ZDhjMjA3MTVmNjI5ZjA5NzkyYjExODE3YjkiLCJwYXJlbnRzIjpbIjBkZDMwYzVkY2U1MTgwYjk1M2E3Yzc2MDA2ZTNiM2EzZmRmYzg5YzMiXSwicGFyZW50R2VucyI6WzFdLCJ0aW1lIjoxNzAwMDAwMDAxLjc1LCJpbmZvIjpudWxsLCJyZW1vdmFscyI6W10sImV4cGlyZWRSb290IjoiZTQ3MTk2YTFiMTQ1NzM3YzcxYmUzMzYzYWMzOGM5MWQ1ZWY2YjJhYzYyYzMxNTEyZTViZmE3NDQwOWFkZmU0YSJ9gIJY53siaGFzaCI6IjVjMjkyYTQ4M2I2YWNhNjYwZDVlNDIxNjgwMDk0N2RlNjM0MjAxOWIiLCJwYXJlbnRzIjpbImIyYzdkZTgxMTQ0ZDE0ZDhjMjA3MTVmNjI5ZjA5NzkyYjExODE3YjkiXSwicGFyZW50R2VucyI6WzJdLCJ0aW1lIjoxNzAwMDAwMDAzLjc1LCJpbmZvIjp7InRvb2wiOiJlZGl0In0sInJlbW92YWxzIjpbXSwiYmFzZSI6IjgyMWJmMDZiNGRjYjQwNmVhNTA4YTRhOTkyZWFkYzIyZjI5ODUwY2QifYSCaGJpbi9ibG9iAIJvbWVkaWEvcGhvdG8ucG5nAYJubm90ZXMvY29weS50eHQEgm9ub3Rlcy9oZWxsby50eHQFglj7eyJoYXNoIjoiOTdhMmY1MzY2ZmYzNzdlZWJmZjM0MThjYjAyMzhjZGQwZDBkNzVlNCIsInBhcmVudHMiOlsiNWMyOTJhNDgzYjZhY2E2NjBkNWU0MjE2ODAwOTQ3ZGU2MzQyMDE5YiJdLCJwYXJlbnRHZW5zIjpbM10sInRpbWUiOjE3MDAwMDAwMDQuNzUsImluZm8iOm51bGwsInJlbW92YWxzIjpbXSwiZXhwaXJlZFJvb3QiOiI0NGZiODliZDBlZGVjNzdlMTNhOTU5N2Q4OWMzMjkxMDM2OWYzOTEwYjRkZDQzN2E0NmU3M2JiNzkwMWQ2NzA0In2AgljceyJoYXNoIjoiOGZhNmVhNmIwMmQ1Y2QzMzM2M2IzNWFhN2QwYjcyNTAyNjkwMTUwNCIsInBhcmVudHMiOlsiOTdhMmY1MzY2ZmYzNzdlZWJmZjM0MThjYjAyMzhjZGQwZDBkNzVlNCJdLCJwYXJlbnRHZW5zIjpbNF0sInRpbWUiOjE3MDAwMDAwMDUuNzUsImluZm8iOm51bGwsInJlbW92YWxzIjpbXSwiYmFzZSI6IjVjMjkyYTQ4M2I2YWNhNjYwZDVlNDIxNjgwMDk0N2RlNjM0MjAxOWIifYGCYW4CgliqeyJoYXNoIjoiNmM5ZjMzYjkxZTdhNTVlOTJmMjEwMmUwNjM3NDEzMzJkODIyYjA0OSIsInBhcmVudHMiOlsiOGZhNmVhNmIwMmQ1Y2QzMzM2M2IzNWFhN2QwYjcyNTAyNjkwMTUwNCJdLCJwYXJlbnRHZW5zIjpbNV0sInRpbWUiOjE3MDAwMDAwMDYuNzUsImluZm8iOm51bGwsInJlbW92YWxzIjpbXX2BgmFuAw==",
+  "blobs": {
+    "d1767ad5c1869110b066f7ef498474bf32c6b7d7": "CzBVep/E6Q4zWH2ix+wRNluApcrvFDleg6jN8hc8YYar0PUaP2SJrtP4HUJnjLHW+yBFao+02f4jSG2St9wBJktwlbrfBClOc5i94gcsUXabwOUKL1R5nsPoDTJXfKHG"
+  }
+}

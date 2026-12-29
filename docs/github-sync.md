@@ -1,4 +1,4 @@
-# GitHub sync format (format 2)
+# GitHub sync format (format 2, with format 3 packs)
 
 How kvgit sessions are stored in a plain GitHub repository, and how a
 writer changes them. TypeScript's `PackRemote`
@@ -6,7 +6,9 @@ writer changes them. TypeScript's `PackRemote`
 follows this file can share a repository with it. The golden fixture
 [`ts/tests/fixtures/github-format-2.json`](../ts/tests/fixtures/github-format-2.json)
 holds a manifest, the pack it lists, a value kept outside that pack,
-and the state its commits decode to.
+and the state its commits decode to;
+[`github-format-3.json`](../ts/tests/fixtures/github-format-3.json) is
+the same with commits whose contents have [expired](api.md#expiry).
 
 The transport moves kvgit's wire commits (`wire_walk` and
 `wire_replay` in [`protocol.md`](protocol.md)); commit hashes are
@@ -135,12 +137,30 @@ A pack is gzip of one CBOR map:
 
 A receiver resolves each reference (from its own store when it holds
 the blob, else by reading the parts and checking the size and SHA-256),
-applies each commit's updates and removals to its first parent's state,
-and recomputes its hash; a commit whose hash doesn't match is refused
+applies each commit's updates and removals to its first parent's state
+(or its `base`'s, in format 3), and recomputes its hash; a commit whose hash doesn't match is refused
 before anything of it is written. A pack may repeat commits the
 receiver has (a fold re-sends its run whole); a receiver skips those.
 
 A format-1 pack is the same with `"format": 1` and no references.
+
+**Format 3** is format 2 with either of two more keys in a commit's
+record, after `removals`. A pack is format 3 only when a commit in it has
+one, so that a reader of format 2 alone refuses what it can't replay and
+reads everything else. The manifest stays format 2.
+
+- **`base`**: the commit `updates` and `removals` are changes from, when
+  that isn't the first parent. A writer measures from the first parent
+  only when the packs' reader has it whole for certain: it is sent whole
+  in the same push, is the `head` the push builds on, or is the root
+  commit. Otherwise it names one of those.
+- **`expiredRoot`**: the commit's contents had expired where it was
+  pushed from, and this is its tree's root, which its hash covers. It has
+  no updates or removals and no `base`. A receiver that lacks the commit
+  stores its records and marks it expired; one that has it changes
+  nothing.
+
+A pack's `tip` is never such a commit.
 
 ## Writing: one git commit per push
 
@@ -199,7 +219,10 @@ path.
 **Folds.** A writer may replace a run of adjacent packs with one pack
 re-encoding the same commits: the first pack's `base`, the last one's
 `tip`, a new `seq`, the run's files removed in the same commit.
-`repack` folds every pack into one.
+`repack` folds every pack into one. A writer whose store has let go of
+contents the packs hold re-encodes the packs themselves, read back, and
+never puts a commit's records in place of its contents. A reference to a
+value outside its pack can be carried over as it is.
 
 **Lifecycle**, each one atomic `updateRefs`:
 
@@ -218,7 +241,9 @@ takes the manifest's packs from the newest back to the first whose
 `base` it holds (or null), reads their parts raw by git SHA (`GET
 git/blobs/<sha>` with `Accept: application/vnd.github.raw+json`; the
 contents API transcodes bytes it takes for text), concatenates them,
-checks the SHA-256, and decodes.
+checks the SHA-256, and decodes. If a commit builds on one whose
+contents the reader has let go of, it reads again from the first pack,
+which fills that in.
 
 ## Limits a writer works within
 

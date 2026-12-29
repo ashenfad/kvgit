@@ -48,7 +48,14 @@
  * it folds the older ones (all but `keepRecent`) into one, re-encoded
  * from the local store, in the same commit. `repack` folds everything
  * into one pack, so a fresh device's first pull is the roster query
- * plus one pack's reads.
+ * plus one pack's reads. A run holding a commit whose contents have
+ * expired in the local store is re-encoded from the packs themselves,
+ * so the repo never loses contents a device let go of.
+ *
+ * A commit whose contents had expired where it was pushed from is in
+ * its pack as its records. Every pack's tip is whole in it, though, and
+ * so is what any commit after a pack is measured from: a device that
+ * has nothing can read the packs from the first.
  *
  * The integrity story is applyWire's: every commit hash is recomputed
  * on receipt. A pack also carries its SHA-256 in the manifest, so a
@@ -56,6 +63,7 @@
  */
 
 import { Encoder } from 'cbor-x'
+import { MissingContentError } from '../errors'
 import { PyFloat, pyDumpsBytes, pyLoadsBytes } from '../pyjson'
 import type { RemoteRef } from '../sync/remote'
 import type { Remote } from '../sync/remote'
@@ -71,6 +79,10 @@ import { gitBlobSha1 } from './git-hash'
 /** The format this code writes, of manifests and packs alike. It reads
  *  format 1 too. */
 export const PACK_FORMAT = 2
+/** The format of a pack with a commit sent as expired, or measured from
+ *  another than its first parent: code that reads format 2 alone can't
+ *  replay one, and refuses it. */
+export const EXPIRED_PACK_FORMAT = 3
 export const MANIFEST_PATH = 'kvgit/manifest.json'
 export const PACKS_DIR = 'kvgit/packs'
 export const VALUES_DIR = 'kvgit/values'
@@ -247,6 +259,17 @@ interface Layout {
 
 const cbor = new Encoder({ useRecords: false, mapsAsObjects: true, tagUint8Array: false })
 
+/** Values left where they are, outside a pack decoded to be encoded
+ *  again: what stands for each in its commits, and the reference that
+ *  takes its slot. */
+const OUTSIDE = new WeakMap<Uint8Array, ValueRef>()
+
+function leftOutside(ref: ValueRef): Uint8Array {
+  const stand = new Uint8Array(0)
+  OUTSIDE.set(stand, ref)
+  return stand
+}
+
 export interface DecodedPack {
   kernel: string
   base: string | null
@@ -261,7 +284,8 @@ export interface DecodedPack {
  * distinct byte strings ordered by key, so the successive versions of
  * one file sit together and compress against each other. A value whose
  * SHA-256 is in `refs` is kept outside the pack: its slot in the table
- * holds that reference instead.
+ * holds that reference instead. The pack is format 3 if a commit in it
+ * is sent as expired or names a base, format 2 otherwise.
  */
 export async function encodePack(
   commits: readonly WireCommit[],
@@ -281,7 +305,7 @@ export async function encodePack(
   for (const wc of commits) {
     const updates: Array<[string, string]> = []
     for (const [key, bytes] of wc.updates) {
-      const hex = await sha256Hex(bytes)
+      const hex = OUTSIDE.get(bytes)?.[0] ?? (await sha256Hex(bytes))
       if (!byHex.has(hex)) {
         byHex.set(hex, -1)
         slots.push({ key, order: order++, bytes, hex })
@@ -293,12 +317,13 @@ export async function encodePack(
   slots.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.order - b.order))
   slots.forEach((slot, i) => byHex.set(slot.hex, i))
 
+  const plain = commits.every((wc) => wc.base === undefined && wc.expiredRoot === undefined)
   const body = cbor.encode({
-    format: PACK_FORMAT,
+    format: plain ? PACK_FORMAT : EXPIRED_PACK_FORMAT,
     kernel: opts.kernel,
     base: opts.base,
     tip,
-    values: slots.map((s) => opts.refs?.get(s.hex) ?? s.bytes),
+    values: slots.map((s) => opts.refs?.get(s.hex) ?? OUTSIDE.get(s.bytes) ?? s.bytes),
     commits: commits.map((wc, i) => [
       pyDumpsBytes(
         new Map<string, unknown>([
@@ -308,6 +333,8 @@ export async function encodePack(
           ['time', wc.time],
           ['info', wc.info ?? null],
           ['removals', [...wc.removals].sort()],
+          ...(wc.base === undefined ? [] : [['base', wc.base] as const]),
+          ...(wc.expiredRoot === undefined ? [] : [['expiredRoot', wc.expiredRoot] as const]),
         ]),
       ),
       (refs[i] as Array<[string, string]>).map(([key, hex]) => [key, byHex.get(hex) as number]),
@@ -334,13 +361,13 @@ export async function decodePack(
     values: unknown[]
     commits: Array<[Uint8Array, Array<[string, number]>]>
   }
-  if (pack.format !== 1 && pack.format !== PACK_FORMAT) {
+  if (pack.format !== 1 && pack.format !== PACK_FORMAT && pack.format !== EXPIRED_PACK_FORMAT) {
     throw new Error(`decodePack: unsupported format ${JSON.stringify(pack.format)}`)
   }
   const values: Uint8Array[] = []
   for (const v of pack.values) {
     if (v instanceof Uint8Array) values.push(new Uint8Array(v))
-    else if (pack.format === PACK_FORMAT && isValueRef(v)) {
+    else if (pack.format !== 1 && isValueRef(v)) {
       if (resolve === undefined) {
         throw new Error('decodePack: a value is kept outside the pack, and nothing resolves it')
       }
@@ -364,6 +391,8 @@ export async function decodePack(
       info: r.info ?? null,
       updates: map,
       removals: new Set(r.removals as string[]),
+      ...(typeof r.base === 'string' && { base: r.base }),
+      ...(typeof r.expiredRoot === 'string' && { expiredRoot: r.expiredRoot }),
     }
   })
   return { kernel: pack.kernel, base: pack.base, tip: pack.tip, commits }
@@ -612,43 +641,88 @@ export class PackRemote implements Remote {
     }
     if (!anchored) throw new Error('PackRemote.fetch: pack chain does not reach a known commit')
 
-    const parts = await this.#readParts(
-      needed.flatMap((pack) => pack.parts.map((sha) => ({ sha, of: pack.path }))),
-    )
-    const stored: Uint8Array[] = []
-    for (const pack of needed) {
-      const bytes = concat(parts.splice(0, pack.parts.length))
-      if ((await sha256Hex(bytes)) !== pack.sha256) {
-        throw new Error(`PackRemote.fetch: ${pack.path} fails its checksum`)
-      }
-      stored.push(bytes)
-    }
+    const stored = await this.#readPacks(needed)
     // What we hold of the packs' commits, from as far down as their
     // lowest generation: a pack built on what we have can still repeat
     // commits we hold (a fold re-sends its run whole).
     let floor = Number.POSITIVE_INFINITY
     let haveSet = new Set<string>()
     for (const [i, bytes] of stored.entries()) {
-      const entry = needed[i] as PackEntry
-      const pack = await decodePack(bytes, (ref) => this.#readValue(ref))
+      const pack = await this.#decode(needed[i] as PackEntry, bytes)
       const low = lowestGeneration(pack.commits)
       if (haveList.length > 0 && low < floor) {
         floor = low
         haveSet = await ancestorsAbove(this.#store, haveList, floor)
-      }
-      if (pack.kernel !== this.#kernel) {
-        throw new Error(
-          `PackRemote.fetch: pack kernel '${pack.kernel}', expected '${this.#kernel}'`,
-        )
-      }
-      if (pack.base !== entry.base || pack.tip !== entry.tip) {
-        throw new Error(`PackRemote.fetch: ${entry.path} disagrees with the manifest`)
       }
       for (const wc of pack.commits) {
         if (haveSet.has(wc.hash)) continue
         yield wc
       }
     }
+  }
+
+  /** The stored bytes of `packs`, each checked against its SHA-256. */
+  async #readPacks(packs: PackEntry[]): Promise<Uint8Array[]> {
+    const parts = await this.#readParts(
+      packs.flatMap((pack) => pack.parts.map((sha) => ({ sha, of: pack.path }))),
+    )
+    const stored: Uint8Array[] = []
+    for (const pack of packs) {
+      const bytes = concat(parts.splice(0, pack.parts.length))
+      if ((await sha256Hex(bytes)) !== pack.sha256) {
+        throw new Error(`PackRemote.fetch: ${pack.path} fails its checksum`)
+      }
+      stored.push(bytes)
+    }
+    return stored
+  }
+
+  /** The pack `entry` lists, from its stored bytes, checked against it,
+   *  each value outside it as `value` gives it. */
+  async #decode(
+    entry: PackEntry,
+    bytes: Uint8Array,
+    value: (ref: ValueRef) => Promise<Uint8Array> = (ref) => this.#readValue(ref),
+  ): Promise<DecodedPack> {
+    const pack = await decodePack(bytes, value)
+    if (pack.kernel !== this.#kernel) {
+      throw new Error(`PackRemote.fetch: pack kernel '${pack.kernel}', expected '${this.#kernel}'`)
+    }
+    if (pack.base !== entry.base || pack.tip !== entry.tip) {
+      throw new Error(`PackRemote.fetch: ${entry.path} disagrees with the manifest`)
+    }
+    return pack
+  }
+
+  /**
+   * The commits of `run`, adjacent packs, to encode again: from the
+   * local store where that gives each as changes from its first parent,
+   * or else from the packs, as they have them. So the repo keeps what
+   * this store let go of, and a fold needs no later format than what it
+   * folds. A value the packs keep outside them stays there, unread.
+   */
+  async #commitsOf(run: PackEntry[]): Promise<WireCommit[]> {
+    const base = (run[0] as PackEntry).base
+    const want = (run.at(-1) as PackEntry).tip
+    const commits: WireCommit[] = []
+    try {
+      const have = base === null ? [] : [base]
+      for await (const wc of walkDelta(this.#store, { want, have })) {
+        if (wc.expiredRoot !== undefined || wc.base !== undefined) break
+        commits.push(wc)
+      }
+      if (commits.at(-1)?.hash === want) return commits
+    } catch (err) {
+      if (!(err instanceof MissingContentError)) throw err
+    }
+    commits.length = 0
+    const outside = async (ref: ValueRef): Promise<Uint8Array> => leftOutside(ref)
+    // One at a time: a repack reads the whole history.
+    for (const entry of run) {
+      const [bytes] = await this.#readPacks([entry])
+      commits.push(...(await this.#decode(entry, bytes as Uint8Array, outside)).commits)
+    }
+    return commits
   }
 
   /** Blobs' bytes by git SHA, `GET_CHUNK` at a time, in order. */
@@ -737,14 +811,17 @@ export class PackRemote implements Remote {
       }
     }
 
-    // Packs of at most maxPackBytes of values, all in one commit.
+    // Packs of at most maxPackBytes of values, all in one commit. None
+    // ends on a commit sent as expired: its tip is what a fork that
+    // reuses it builds on.
     const chunks: WireCommit[][] = []
     let current: WireCommit[] = []
     let size = 0
     for (const wc of all) {
       let n = 0
       for (const v of wc.updates.values()) n += v.length
-      if (current.length > 0 && size + n > this.#maxPackBytes) {
+      const ends = current.at(-1)?.expiredRoot === undefined
+      if (current.length > 0 && ends && size + n > this.#maxPackBytes) {
         chunks.push(current)
         current = []
         size = 0
@@ -844,7 +921,7 @@ export class PackRemote implements Remote {
     }
   }
 
-  /** Re-encode a run of packs as one, from the local store: the newest
+  /** Re-encode a run of packs as one (`#commitsOf`): the newest
    *  stretch whose stored bytes fit `budget`. Null when that stretch is
    *  shorter than two packs. */
   async #fold(
@@ -862,20 +939,15 @@ export class PackRemote implements Remote {
     if (replaced.length < 2) return null
     const base = (replaced[0] as PackEntry).base
     const tip = (replaced.at(-1) as PackEntry).tip
-    const commits: WireCommit[] = []
-    for await (const wc of walkDelta(this.#store, {
-      want: tip,
-      have: base === null ? [] : [base],
-    })) {
-      commits.push(wc)
-    }
+    const commits = await this.#commitsOf(replaced)
     const bytes = await encodePack(commits, { kernel: this.#kernel, base })
     return { pack: await newPack(seq, base, tip, commits, bytes), replaced }
   }
 
   /**
-   * Fold every pack of `branch` into one, from the local store (which
-   * must hold the remote head), in one commit. Afterwards a fresh
+   * Fold every pack of `branch` into one, in one commit, from the local
+   * store, which must hold the remote head, or from the packs where the
+   * store has let go of some contents. Afterwards a fresh
    * device's pull is the roster query plus one pack's reads.
    *
    * @returns false if the remote moved meanwhile.
@@ -885,8 +957,7 @@ export class PackRemote implements Remote {
     if (st === null || st.manifest === null) throw new Error(`repack: no session '${branch}'`)
     const { manifest } = st
     if (manifest.packs.length < 2) return true
-    const commits: WireCommit[] = []
-    for await (const wc of walkDelta(this.#store, { want: manifest.head })) commits.push(wc)
+    const commits = await this.#commitsOf(manifest.packs)
     const bytes = await encodePack(commits, { kernel: this.#kernel, base: null })
     const pack = await newPack(manifest.nextSeq, null, manifest.head, commits, bytes)
     const change: Change = {
