@@ -14,7 +14,8 @@ use kvgit_core::gc::{BACKFILL_BATCH, BACKFILL_BUDGET};
 use kvgit_core::json::{Value, loads};
 use kvgit_core::keyset::shape;
 use kvgit_core::layout::{
-    GC_LEASE_KEY, ROOT_COMMIT, added_key, blob_key, commit_root, commit_time, parent_commit,
+    GC_LEASE_KEY, ROOT_COMMIT, added_key, blob_key, commit_root, commit_time, expired_key,
+    parent_commit,
 };
 use kvgit_core::lease::lease_expiry;
 use kvgit_core::machine::{Request, Step};
@@ -455,4 +456,26 @@ fn a_commit_on_one_a_sweep_takes_meanwhile_is_refused() {
     assert_eq!(result, Err(Error::UnknownCommit { commit }));
     assert!(swept);
     assert_eq!(store.read_all(&store.head("main"))["a"], "live");
+}
+
+#[test]
+fn a_commit_on_one_a_sweep_took_before_is_refused_not_read_as_empty() {
+    let mut store = Store::new();
+    let first = store.commit(&[("a", "1")]);
+    let gone = store.commit(&[("b", "1")]);
+    let on = |store: &mut Store| store.commit_from("main", &gone, &[("c", "1")]);
+    store.set_head("main", &first);
+    store.clock += 10.0;
+    let mut half = store.clone();
+    store.run(sweep(None), |_, _| {}).unwrap();
+    let refused = Err(Error::UnknownCommit {
+        commit: gone.clone(),
+    });
+    assert_eq!(on(&mut store), refused);
+    // A sweep part way: the root gone, and a record of expiry not yet.
+    half.data.remove(&commit_root(&gone));
+    half.data.insert(expired_key(&gone), b"1.0".to_vec());
+    assert_eq!(on(&mut half), refused);
+    assert_eq!(store.head("main"), first);
+    assert_eq!(half.head("main"), first);
 }

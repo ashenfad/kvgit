@@ -23,7 +23,7 @@ use crate::history::{self, decode_record, generations, merge_base};
 use crate::json::Value;
 use crate::keyset::Entry;
 use crate::layout::{
-    COMMIT_ROOT_PREFIX, EMPTY_HASH, GC_LEASE_KEY, STORAGE_VERSION_KEY, added_key, branch_head,
+    EMPTY_HASH, GC_LEASE_KEY, ROOT_COMMIT, STORAGE_VERSION_KEY, added_key, branch_head,
     branch_head_prev, commit_root, commit_time, expired_key, in_flight_key, info_key,
     parent_commit, parent_gens,
 };
@@ -433,12 +433,20 @@ impl<'a> Writer<'a> {
         Ok(head)
     }
 
-    /// A commit's keyset root; one with no root reads as the empty tree.
+    /// A commit's keyset root. A commit with no root record isn't in the
+    /// store, and fails: read as the empty tree, it would be one that
+    /// removed every key. A record that doesn't read is damage, and
+    /// still reads as empty.
     async fn root_of(&mut self, commit: &str) -> Result<String, Error> {
         if let Some(root) = self.roots.get(commit) {
             return Ok(root.clone());
         }
         let raw = self.io.get_one(&commit_root(commit)).await?;
+        if raw.is_none() && commit != ROOT_COMMIT {
+            return Err(Error::UnknownCommit {
+                commit: commit.to_string(),
+            });
+        }
         match raw.as_deref().and_then(loads_str) {
             Some(root) => {
                 self.roots.insert(commit.to_string(), root.clone());
@@ -619,7 +627,7 @@ impl<'a> Writer<'a> {
         let mut whole: Vec<(String, Option<Vec<u8>>)> = Vec::new();
         for c in from {
             whole.push((expired_key(c), None));
-            // One with no root of its own was read as empty.
+            // One whose record doesn't read was read as empty.
             if let Some(root) = self.roots.get(c) {
                 whole.push((commit_root(c), Some(dumps_str(root))));
             }
@@ -637,13 +645,19 @@ impl<'a> Writer<'a> {
             if self.io.cas(under_lease(lease.clone(), batch)).await? {
                 break (lease, marker);
             }
-            for (key, root) in whole.iter_mut().filter(|(_, root)| root.is_some()) {
-                let commit = &key[COMMIT_ROOT_PREFIX.len()..];
-                *root = unexpired_root(self.io, commit).await?;
-                if root.is_none() {
-                    return Err(Error::UnknownCommit {
-                        commit: commit.to_string(),
-                    });
+            // The lease moved, or a commit the tree draws on went.
+            // The roots are read before that is checked, so that one gone
+            // since isn't taken for one that was never there.
+            let kept = whole.iter().filter(|(_, root)| root.is_some());
+            let mut roots = self
+                .io
+                .get(kept.map(|(key, _)| key.clone()).collect())
+                .await?;
+            let from: Vec<&str> = from.iter().map(String::as_str).collect();
+            refuse_gone(self.io, &from).await?;
+            for (key, root) in &mut whole {
+                if let Some(raw) = roots.remove(key) {
+                    *root = Some(raw);
                 }
             }
         };

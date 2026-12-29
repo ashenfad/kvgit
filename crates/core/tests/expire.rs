@@ -9,13 +9,13 @@ use common::{Store, op};
 use kvgit_core::error::Error;
 use kvgit_core::json::{Value, dumps, loads};
 use kvgit_core::layout::{
-    BRANCH_HEAD_PREFIX, COMMIT_ROOT_PREFIX, IN_FLIGHT_PREFIX, ROOT_COMMIT, STORAGE_VERSION_KEY,
-    added_key, blob_key, branch_head, commit_root, commit_time, expired_key, in_flight_key,
-    parent_commit, sync_head, sync_mark,
+    BRANCH_HEAD_PREFIX, BRANCH_HEAD_PREV_PREFIX, COMMIT_ROOT_PREFIX, EXPIRED_PREFIX, GC_LEASE_KEY,
+    IN_FLIGHT_PREFIX, ROOT_COMMIT, STORAGE_VERSION_KEY, added_key, blob_key, branch_head,
+    commit_root, commit_time, expired_key, in_flight_key, parent_commit, sync_head, sync_mark,
 };
-use kvgit_core::machine::{Cas, Request, Step};
+use kvgit_core::machine::{Cas, Reply, Request, Step};
 use kvgit_core::ops::{self, Op};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -172,6 +172,85 @@ fn tags_the_callers_commits_and_fork_points_stay_whole() {
     let merged = store.commit_from("main", &c[7], &[("m", "1")]).unwrap();
     store.commit_from("main", &c[7], &[("n", "1")]).unwrap();
     assert!(store.read_all(&merged).contains_key("m"));
+    assert_no_leftovers(&store);
+}
+
+#[test]
+fn a_commit_the_caller_keeps_stays_though_nothing_reaches_it() {
+    let (mut store, c) = history(6);
+    store.data.remove("__branch_head_prev__main");
+    store.set_head("main", &c[2]);
+    store.clock += 100.0;
+    let before = store.clone();
+    // What it descends from is history too, and expires as any does.
+    assert_eq!(
+        run(&mut store, expire(0.0, &[&c[4]], None)),
+        Ok(Value::Int(3))
+    );
+    assert_eq!(which(&store, &c), [true, true, false, true, false, false]);
+    assert_eq!(store.read_all(&c[4]), before.read_all(&c[4]));
+    assert!(store.data.contains_key(&commit_root(&c[3])));
+    assert!(!store.data.contains_key(&commit_root(&c[5])));
+    // `gc` isn't told of it, and takes it.
+    let mut swept = store.clone();
+    assert_eq!(run(&mut swept, gc(false, None)), Ok(Value::Int(2)));
+    store.set_head("kept", &c[4]);
+    assert_no_leftovers(&store);
+}
+
+/// Expire everything old, `change` landing once the sweep has marked
+/// and is about to take the lease.
+fn expire_beside(store: &mut Store, change: impl FnOnce(&mut Store)) {
+    let mut change = Some(change);
+    store
+        .run(expire(0.0, &[], None), |store, request| {
+            if let Request::Cas(Cas { writes, .. }) = request
+                && writes.iter().any(|(k, _)| k == GC_LEASE_KEY)
+                && let Some(change) = change.take()
+            {
+                change(store);
+            }
+        })
+        .unwrap();
+    assert!(change.is_none(), "the sweep never took the lease");
+}
+
+#[test]
+fn a_branch_made_meanwhile_keeps_what_it_would_merge_from() {
+    let (mut store, c) = history(6);
+    store
+        .call(
+            "create_branch",
+            vec![("name", text("side")), ("target", text(&c[2]))],
+        )
+        .unwrap();
+    let side = store.commit_from("side", &c[2], &[("side", "1")]).unwrap();
+    store
+        .call("delete_branch", vec![("name", text("side"))])
+        .unwrap();
+    store.clock += 100.0;
+    let before = store.clone();
+    expire_beside(&mut store, |store| store.set_head("side", &side));
+    assert_eq!(which(&store, &c), [true, true, false, true, false, false]);
+    for commit in [&c[2], &c[5], &side] {
+        assert_eq!(store.read_all(commit), before.read_all(commit));
+    }
+    assert_no_leftovers(&store);
+}
+
+#[test]
+fn a_head_replaced_meanwhile_stays_as_its_branchs_backup() {
+    let (mut store, c) = history(6);
+    store.clock += 100.0;
+    let before = store.clone();
+    expire_beside(&mut store, |store| {
+        for to in [&c[1], &c[5]] {
+            let at = vec![("name", text("main")), ("target", text(to))];
+            store.call("reset_branch", at).unwrap();
+        }
+    });
+    assert!(!expired(&store, &c[1]));
+    assert_eq!(store.read_all(&c[1]), before.read_all(&c[1]));
     assert_no_leftovers(&store);
 }
 
@@ -497,10 +576,55 @@ fn check(store: &Store, held: &mut BTreeMap<String, BTreeMap<String, String>>) {
     }
 }
 
+/// What no sweep may expire as the store stands: heads and their backups,
+/// and every best common ancestor of two heads, by the definition.
+fn needed(store: &Store) -> BTreeSet<String> {
+    let heads: Vec<String> = hashes(store, BRANCH_HEAD_PREFIX)
+        .iter()
+        .map(|b| store.head(b))
+        .collect();
+    let backups = store.data.iter();
+    let backups = backups.filter(|(k, _)| k.starts_with(BRANCH_HEAD_PREV_PREFIX));
+    let mut out: BTreeSet<String> = backups
+        .map(|(_, v)| loads(v).unwrap().as_str().unwrap().to_string())
+        .collect();
+    let above = |c: &String| {
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![c.clone()];
+        while let Some(c) = stack.pop() {
+            if let Some(raw) = store.data.get(&parent_commit(&c))
+                && seen.insert(c)
+                && let Value::Array(ps) = loads(raw).unwrap()
+            {
+                stack.extend(ps.iter().map(|p| p.as_str().unwrap().to_string()));
+            }
+        }
+        seen
+    };
+    let all: BTreeMap<&String, BTreeSet<String>> = heads.iter().map(|h| (h, above(h))).collect();
+    for (a, of_a) in &all {
+        for of_b in all.iter().filter(|(b, _)| b > &a).map(|(_, s)| s) {
+            let common: BTreeSet<String> = of_a.intersection(of_b).cloned().collect();
+            let mut best = common.clone();
+            for c in &common {
+                let mut below = above(c);
+                below.remove(c);
+                best.retain(|b| !below.contains(b));
+            }
+            out.extend(best);
+        }
+    }
+    out.extend(heads);
+    out
+}
+
 /// Writers, sweeps and expiries, their requests interleaved at random,
 /// one sweep at a time unless it is to be `rough`, when they run beside
 /// each other and three of them die part way.
 fn interleave(seed: u64, rough: bool) -> usize {
+    // The commit the one expiry running was told to keep, if it was there
+    // and whole when that began.
+    let mut kept: Option<String> = None;
     let mut deaths = if rough { 3 } else { 0 };
     let mut draw = Draw(seed.wrapping_mul(0x9e3779b97f4a7c15) | 1);
     let mut store = Store::new();
@@ -523,7 +647,8 @@ fn interleave(seed: u64, rough: bool) -> usize {
             }
             let piece = [None, Some(1), Some(3)][draw.below(3)];
             let some = known[draw.below(known.len())].clone();
-            let (op, sweeps) = match draw.below(16) {
+            let kind = draw.below(16);
+            let (op, sweeps) = match kind {
                 0..=7 => {
                     let sets: Vec<(String, String)> = (0..1 + draw.below(6))
                         .map(|_| {
@@ -574,6 +699,10 @@ fn interleave(seed: u64, rough: bool) -> usize {
             if sweeps && !rough && tasks.iter().any(|(_, _, sweeps)| *sweeps) {
                 continue;
             }
+            if sweeps {
+                let there = store.data.contains_key(&commit_root(&some)) && !expired(&store, &some);
+                kept = (kind > 12 && !rough && there).then_some(some);
+            }
             let mut op = op;
             let step = op.resume_at(store.clock, None);
             tasks.push((op, step, sweeps));
@@ -584,7 +713,15 @@ fn interleave(seed: u64, rough: bool) -> usize {
         let (mut op, step, sweeps) = tasks.swap_remove(i);
         match step {
             Step::Done(done) => match done.result {
-                Ok(_) => {}
+                Ok(_) => {
+                    if sweeps && let Some(c) = kept.take() {
+                        let there = store.data.contains_key(&commit_root(&c));
+                        assert!(
+                            there && !expired(&store, &c),
+                            "seed {seed}: {c} not kept (there: {there})"
+                        );
+                    }
+                }
                 // Its lease lapsed, and a writer took it.
                 Err(Error::GcBusy(_)) if sweeps => stopped = true,
                 Err(e) => assert!(
@@ -600,7 +737,24 @@ fn interleave(seed: u64, rough: bool) -> usize {
             },
             Step::Request(r) => {
                 let landing = matches!(&r, Request::Cas(Cas { .. }));
+                let expiring: Vec<String> = match &r {
+                    Request::Cas(Cas { writes, .. }) => writes
+                        .iter()
+                        .filter_map(|(k, _)| k.strip_prefix(EXPIRED_PREFIX))
+                        .map(String::from)
+                        .collect(),
+                    _ => vec![],
+                };
+                let needed = match expiring.is_empty() {
+                    true => BTreeSet::new(),
+                    false => needed(&store),
+                };
                 let reply = store.perform(r);
+                if matches!(reply, Reply::Landed(true)) {
+                    for c in &expiring {
+                        assert!(!needed.contains(c), "seed {seed}: {c} was needed");
+                    }
+                }
                 if landing {
                     check(&store, &mut held);
                     known = held.keys().cloned().collect();

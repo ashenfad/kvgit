@@ -182,7 +182,7 @@ This is the merge with the base chosen by the caller rather than found in histor
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `older_than` | required | Seconds a commit's contents stay after a later commit replaced it. |
-| `keep` | `()` | Commits whose contents stay at any age. One that isn't in the store, or has expired, is passed over. |
+| `keep` | `()` | Commits that stay whole at any age, whether or not a branch or tag reaches them. One that isn't in the store, or has expired, is passed over. |
 | `min_age` | `3600` | Orphans younger than this many seconds survive. Policy only: any value, `0` included, is safe beside concurrent writers. |
 | `deep` | `False` | Also scan the content namespaces for anything no commit references — crash leftovers. See [`deep=True`](#deeptrue--reclaiming-commit-less-artifacts). |
 | `wait` | `True` | Wait for another sweep's lease; `False` raises [`GcBusy`](#errors) instead |
@@ -947,7 +947,7 @@ A commit's contents stay until `older_than` seconds after a later commit replace
 * tags, and commits in flight;
 * the commits two branches or tags would merge from;
 * on a branch that syncs, what it has yet to send;
-* the commits in `keep`. If you hold commit hashes outside the store, pass them here, or tag them.
+* the commits in `keep`, even where no branch or tag reaches them. If you hold commit hashes outside the store, pass them here. This holds for the one call: a later `gc()`, or an `expire()` without them, takes them as it would any other commit. To hold a commit for good, tag it.
 
 **An expired commit is still history.** It keeps its hash, parents, time, info and root, so `log`, `get_commit`, `merge_base` and generations read as before, with `Commit.expired` true. What needs its contents raises `ExpiredCommitError`: `snapshot`, `reset`, `diff`, `merge`, `apply`, `cherry_pick` and `revert`, and `branches.create` and `tags.create` at it. A worktree left behind at a commit that has since expired gets it from `commit()`; `refresh()` moves the worktree on.
 

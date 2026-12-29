@@ -267,8 +267,10 @@ export async function gcStore(store: KVStore, opts: GcOptions = {}): Promise<num
 export interface ExpireOptions extends Omit<GcOptions, 'deep'> {
   /** Seconds a commit's contents stay after a later commit replaced it. */
   olderThan: number
-  /** Commits whose contents stay at any age. One that isn't in the
-   *  store, or has expired, is passed over. */
+  /** Commits that stay whole at any age, even if no branch or tag
+   *  reaches them. This holds for the one call: a later sweep that isn't
+   *  told of them may take them. One that isn't in the store, or has
+   *  expired, is passed over. */
   keep?: Iterable<string>
 }
 
