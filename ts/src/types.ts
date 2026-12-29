@@ -211,9 +211,10 @@ export type CommitInfo = Record<string, unknown>
 /**
  * How a caller's commits say they put an earlier state back.
  *
- * A branch moves only forward, so going back is a new commit holding an
- * old one's state, and what was merged in between still counts as
- * merged. With a rule for such commits, `Repo.mergeBase` and
+ * `Worktree.reset` moves a branch back. A caller that wants to keep the
+ * history it leaves commits the old state as a new commit instead, and
+ * what was merged in between still counts as merged. With a rule for
+ * such commits, `Repo.mergeBase` and
  * `Repo.expire` read each as made on the commit it restored and nothing
  * else, as git reads a branch after a reset.
  *

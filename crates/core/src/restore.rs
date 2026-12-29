@@ -1,8 +1,9 @@
 //! Commits that put an earlier state back.
 //!
-//! A branch only moves forward, so a caller that goes back to an earlier
-//! commit writes that commit's state as a new one, and the store goes on
-//! counting whatever was merged in between as merged. A caller that says
+//! A reset moves a branch back and leaves what came after behind. A
+//! caller that wants to keep that history writes the earlier commit's
+//! state as a new commit instead, and the store goes on counting
+//! whatever was merged in between as merged. A caller that says
 //! how its info marks such a commit can have history read as git reads
 //! it after a reset: the commit counts as made on the one it restored
 //! and on nothing else, so what it stepped off isn't behind it.
