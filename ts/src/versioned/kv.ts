@@ -4,7 +4,7 @@
  * the merge base, and the sweep. Each runs in the core.
  */
 
-import type { KVStore } from '../types'
+import type { KVStore, RestoreRule } from '../types'
 import { callCore } from './drive'
 import { GC_LEASE_TTL } from './lease'
 
@@ -272,6 +272,14 @@ export interface ExpireOptions extends Omit<GcOptions, 'deep'> {
    *  told of them may take them. One that isn't in the store, or has
    *  expired, is passed over. */
   keep?: Iterable<string>
+  /** Which commits restored an earlier one: the commits branches would
+   *  merge from when history is read by these rules stay whole too. */
+  restores?: Iterable<RestoreRule>
+}
+
+/** Restore rules as the core takes them. */
+export function loweredRestores(restores: Iterable<RestoreRule> = []) {
+  return [...restores].map((r) => ({ to: r.to, has: r.has ?? {}, lacks: [...(r.lacks ?? [])] }))
 }
 
 /**
@@ -287,6 +295,7 @@ export async function expireStore(store: KVStore, opts: ExpireOptions): Promise<
   const args = {
     older_than: opts.olderThan,
     keep: [...(opts.keep ?? [])],
+    restores: loweredRestores(opts.restores),
     min_age: opts.minAge ?? 3600,
     wait: opts.wait ?? true,
     lease_ttl: opts.leaseTtl ?? GC_LEASE_TTL,

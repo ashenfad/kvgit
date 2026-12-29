@@ -131,10 +131,14 @@ defaults; see below.
 | op | fields | expect |
 |---|---|---|
 | `commit` | `wt`, `info`, `on_moved`, `on_conflict`, `keys` | a result |
-| `merge` | `wt`, one of `branch`, `commit`, `tag`; `info`, `on_conflict`, `fast_forward` | a result |
+| `merge` | `wt`, one of `branch`, `commit`, `tag`; `base`, `info`, `on_conflict`, `fast_forward` | a result |
 | `apply` | `wt`, `base`, `target`; `info`, `on_conflict` | a result |
 | `cherry_pick` | `wt`, `commit`; `info`, `on_conflict` | a result |
 | `revert` | `wt`, `commit`; `info`, `on_conflict` | a result |
+
+A string that is a variable in a `commit`'s `info` is replaced by its
+value, so a commit can name another. `restores` is a list of rules, each
+`{ "to", "has", "lacks" }` with the last two optional.
 
 All fields but `wt` and the commits are optional and take the
 packages' defaults, and each of these also takes merge rules. A result expectation checks only the fields it gives:
@@ -181,14 +185,14 @@ packages' defaults, and each of these also takes merge rules. A result expectati
 | `get_commit` | `repo`, `commit` | the fields it gives of `parents`, `time`, `info`, `root`, `expired` |
 | `log` | `repo`, one of `branch`, `commit`, `tag`; `first_parent`, `limit` | commits, newest first |
 | `diff` | `repo`, `a`, `b` | `added`, `removed`, `modified` (sorted lists), `sizes` (each changed key to its stored sizes `[at a, at b]`, `null` where absent or unrecorded) |
-| `merge_base` | `repo`, `a`, `b` | a commit, or `null` |
+| `merge_base` | `repo`, `a`, `b`, `restores` | a commit, or `null` |
 
 **Maintenance and the raw store**
 
 | op | fields | expect |
 |---|---|---|
 | `gc` | `repo`, `min_age` (default 3600), `deep` (default false), `wait` (default true) | commits removed |
-| `expire` | `repo`, `older_than`, `keep` (default none), `min_age` (default 3600) | commits expired |
+| `expire` | `repo`, `older_than`, `keep` (default none), `restores`, `min_age` (default 3600) | commits expired |
 | `store_set` | `key`, `value` | |
 | `store_delete` | `key` | |
 

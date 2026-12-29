@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Merging again after going back.** A branch goes back by writing an earlier commit's state as a new one, so the store goes on counting what was merged in between, and later merges leave it out. `merge_base(a, b, restores=…)` reads each commit a `RestoreRule` fits as made on the commit it restored, as git reads a branch after a reset. `merge(…, base=…)` merges from a commit the caller names and always writes a commit on both parents. In TypeScript, `mergeBase(a, b, { restores })` and `merge(ref, { base })`. No storage change.
+- `expire` takes `restores` too, and then keeps the commits branches would merge from in that reading.
+
 ## [0.6.0] - 2026-12-28
 
 ### Added

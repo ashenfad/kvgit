@@ -11,7 +11,8 @@ use kvgit_core::json::{Value, dumps, loads};
 use kvgit_core::layout::{
     BRANCH_HEAD_PREFIX, BRANCH_HEAD_PREV_PREFIX, COMMIT_ROOT_PREFIX, EXPIRED_PREFIX, GC_LEASE_KEY,
     IN_FLIGHT_PREFIX, ROOT_COMMIT, STORAGE_VERSION_KEY, added_key, blob_key, branch_head,
-    commit_root, commit_time, expired_key, in_flight_key, parent_commit, sync_head, sync_mark,
+    commit_root, commit_time, expired_key, in_flight_key, info_key, parent_commit, sync_head,
+    sync_mark,
 };
 use kvgit_core::machine::{Cas, Reply, Request, Step};
 use kvgit_core::ops::{self, Op};
@@ -201,9 +202,13 @@ fn a_commit_the_caller_keeps_stays_though_nothing_reaches_it() {
 /// Expire everything old, `change` landing once the sweep has marked
 /// and is about to take the lease.
 fn expire_beside(store: &mut Store, change: impl FnOnce(&mut Store)) {
+    run_beside(store, expire(0.0, &[], None), change);
+}
+
+fn run_beside(store: &mut Store, sweep: Op, change: impl FnOnce(&mut Store)) {
     let mut change = Some(change);
     store
-        .run(expire(0.0, &[], None), |store, request| {
+        .run(sweep, |store, request| {
             if let Request::Cas(Cas { writes, .. }) = request
                 && writes.iter().any(|(k, _)| k == GC_LEASE_KEY)
                 && let Some(change) = change.take()
@@ -235,6 +240,40 @@ fn a_branch_made_meanwhile_keeps_what_it_would_merge_from() {
     for commit in [&c[2], &c[5], &side] {
         assert_eq!(store.read_all(commit), before.read_all(commit));
     }
+    assert_no_leftovers(&store);
+}
+
+#[test]
+fn a_branch_that_goes_back_meanwhile_keeps_what_it_would_merge_from() {
+    let (mut store, c) = history(6);
+    let at = vec![("name", text("side")), ("target", text(&c[4]))];
+    store.call("create_branch", at).unwrap();
+    store.commit_from("side", &c[4], &[("side", "1")]).unwrap();
+    store.clock += 100.0;
+    let before = store.clone();
+    // `main` puts back the second commit, once the sweep has chosen.
+    let go_back = |store: &mut Store| {
+        let back = store.commit_from("main", &c[5], &[("k", "back")]).unwrap();
+        let info = Value::Object(vec![("restored".into(), text(&c[1]))]);
+        let info = dumps(&info, false).into_bytes();
+        store.data.insert(info_key(&back), info);
+    };
+    let mut untold = store.clone();
+    expire_beside(&mut untold, go_back);
+    assert_eq!(which(&untold, &c), [true, true, true, true, false, false]);
+
+    let mut args = sweep_args(None);
+    args.push(("older_than", Value::Float(0.0)));
+    args.push(("keep", Value::Array(vec![])));
+    let rule = Value::Object(vec![
+        ("to".into(), text("restored")),
+        ("has".into(), Value::Object(vec![])),
+        ("lacks".into(), Value::Array(vec![])),
+    ]);
+    args.push(("restores", Value::Array(vec![rule])));
+    run_beside(&mut store, op("expire", args), go_back);
+    assert_eq!(which(&store, &c), [true, false, true, true, false, false]);
+    assert_eq!(store.read_all(&c[1]), before.read_all(&c[1]));
     assert_no_leftovers(&store);
 }
 

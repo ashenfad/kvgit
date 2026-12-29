@@ -240,7 +240,9 @@ after a later commit replaced it; branch heads, tags, the commits two
 branches would merge from and those in `keep` stay whole at any age. An
 expired commit still reads in `log` and `mergeBase`, with `expired` true,
 and opening it throws `ExpiredCommitError`. The first one stamps the store
-so that kvgit before 0.6 refuses to open it. See
+so that kvgit before 0.6 refuses to open it. If you merge from bases that
+`mergeBase(a, b, { restores })` finds, pass `restores` here too, or one may
+expire. See
 [Expiry](https://github.com/ashenfad/kvgit/blob/main/docs/api.md#expiry).
 
 **It is safe beside concurrent writers,** as in Python kvgit:

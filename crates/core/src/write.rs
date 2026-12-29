@@ -116,6 +116,9 @@ pub struct MergeArgs {
     /// For an apply, the commit the change is from, standing in for the
     /// common ancestor; `None` for a merge.
     pub from: Option<String>,
+    /// For a merge, the commit to merge from in place of the common
+    /// ancestor.
+    pub base: Option<String>,
     /// Whether a merge of a descendant only moves the head.
     pub fast_forward: bool,
     pub shape: Shape,
@@ -181,7 +184,9 @@ pub async fn commit(io: Io, args: CommitArgs) -> Done<Committed> {
 /// A merge of a head the branch already contains changes nothing, and
 /// one of a descendant moves the head to it, unless made to write a
 /// merge commit anyway; otherwise the two merge three ways from their
-/// lowest common ancestor into a commit on both. An apply merges three
+/// lowest common ancestor into a commit on both. One given the base to
+/// merge from always writes that commit, whatever the store says the two
+/// share: it is the caller that knows. An apply merges three
 /// ways from the commit the change is from, into an ordinary commit on
 /// ours; a change already present commits nothing. An answer of
 /// nothing holds only while the branch is still at our head, so it is
@@ -732,7 +737,7 @@ impl<'a> Writer<'a> {
     /// the merge over it.
     async fn three_way(&mut self, theirs: &str) -> Result<Committed, Error> {
         let ours = self.current.clone();
-        let Some(base) = merge_base(self.io, &ours, theirs, &mut self.gens).await? else {
+        let Some(base) = merge_base(self.io, &ours, theirs, &[], &mut self.gens).await? else {
             return self.no_ancestor(Strategy::ThreeWay).await;
         };
         let onto = Onto {
@@ -862,7 +867,8 @@ impl<'a> Writer<'a> {
     /// Merge another head, or apply a change, as `m` asks.
     async fn merge(&mut self, m: &MergeArgs) -> Result<Committed, Error> {
         let ours = m.ours.clone();
-        let mut named: Vec<&str> = m.from.iter().map(String::as_str).collect();
+        let given = m.from.iter().chain(&m.base);
+        let mut named: Vec<&str> = given.map(String::as_str).collect();
         named.push(&m.theirs);
         self.require(&named).await?;
         if let Some(from) = &m.from {
@@ -876,16 +882,25 @@ impl<'a> Writer<'a> {
             };
             return self.merge_onto(&m.theirs, onto).await;
         }
-        let base = merge_base(self.io, &ours, &m.theirs, &mut self.gens).await?;
-        let Some(base) = base else {
-            return self.no_ancestor(Strategy::ThreeWay).await;
-        };
-        if base == m.theirs {
+        if ours == m.theirs {
             return self.live_no_op(&ours).await;
         }
-        if base == ours && m.fast_forward {
-            return self.fast_forward(&ours, &m.theirs).await;
-        }
+        let base = match &m.base {
+            Some(base) => base.clone(),
+            None => {
+                let base = merge_base(self.io, &ours, &m.theirs, &[], &mut self.gens).await?;
+                let Some(base) = base else {
+                    return self.no_ancestor(Strategy::ThreeWay).await;
+                };
+                if base == m.theirs {
+                    return self.live_no_op(&ours).await;
+                }
+                if base == ours && m.fast_forward {
+                    return self.fast_forward(&ours, &m.theirs).await;
+                }
+                base
+            }
+        };
         let onto = Onto {
             base,
             parents: vec![ours.as_str(), m.theirs.as_str()],

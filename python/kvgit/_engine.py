@@ -189,7 +189,8 @@ class Engine:
         self,
         theirs: str,
         *,
-        base: str | None,
+        from_: str | None = None,
+        base: str | None = None,
         fast_forward: bool,
         on_conflict: str,
         info: dict | None,
@@ -198,9 +199,10 @@ class Engine:
         merge_prefixes: dict[str, MergePolicy] | None,
         default_merge: MergePolicy | None,
     ) -> MergeResult:
-        """Merge ``theirs`` into the branch, or with ``base``, apply the
-        change from ``base`` to ``theirs``; see :meth:`Worktree.merge`
-        and :meth:`Worktree.apply`."""
+        """Merge ``theirs`` into the branch, from ``base`` if one is
+        given, or with ``from_``, apply the change from ``from_`` to
+        ``theirs``; see :meth:`Worktree.merge` and
+        :meth:`Worktree.apply`."""
         if on_conflict not in ("raise", "abandon"):
             raise ValueError(
                 f"on_conflict must be 'raise' or 'abandon', got {on_conflict!r}"
@@ -210,6 +212,7 @@ class Engine:
             self.branch,
             self.head,
             theirs,
+            from_,
             base,
             fast_forward,
             info,

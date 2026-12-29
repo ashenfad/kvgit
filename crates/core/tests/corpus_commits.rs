@@ -81,6 +81,7 @@ const EXPECTED: &[&str] = &[
     "history/refs",
     "merges/apply",
     "merges/branch-merges",
+    "merges/named-base",
     "merges/text",
     "races/lost-at-publish",
     "races/lost-before-batch",
@@ -97,6 +98,24 @@ fn scenarios(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(path);
         }
     }
+}
+
+/// A step's restore rules, each with the fields it leaves out.
+fn rules_of_restores(rules: &Value) -> Value {
+    let Value::Array(rules) = rules else {
+        panic!("restores isn't a list")
+    };
+    let field = |rule: &Value, name: &str, default: Value| {
+        (name.to_string(), rule.get(name).cloned().unwrap_or(default))
+    };
+    let whole = |rule: &Value| {
+        Value::Object(vec![
+            field(rule, "to", Value::Null),
+            field(rule, "has", Value::Object(vec![])),
+            field(rule, "lacks", Value::Array(vec![])),
+        ])
+    };
+    Value::Array(rules.iter().map(whole).collect())
 }
 
 fn steps_of(scenario: &Value) -> Vec<Value> {
@@ -311,6 +330,19 @@ impl Run {
             _ if raw.starts_with('$') => panic!("{raw} is unbound"),
             _ => raw.to_string(),
         }
+    }
+
+    /// A commit's info; a field that is a variable is its value.
+    fn info(&self, step: &Value) -> Option<Value> {
+        let info = step.get("info")?;
+        let Value::Object(fields) = info else {
+            return Some(info.clone());
+        };
+        let bound = fields.iter().map(|(k, v)| match v {
+            Value::Str(s) if s.starts_with('$') => (k.clone(), Value::Str(self.arg(info, k))),
+            _ => (k.clone(), v.clone()),
+        });
+        Some(Value::Object(bound.collect()))
     }
 
     fn expect(&mut self, expect: &Value, found: &Result<Value, String>, context: &str) {
@@ -618,6 +650,9 @@ impl Run {
                     ("b".to_string(), Value::Str(self.arg(step, "b"))),
                 ];
                 fields.push(("check".into(), Value::Bool(true)));
+                if let Some(rules) = step.get("restores") {
+                    fields.push(("restores".into(), rules_of_restores(rules)));
+                }
                 let found = self.call("merge_base", Value::Object(fields), false)?;
                 Ok(found.get("base").cloned().unwrap())
             }
@@ -716,6 +751,10 @@ impl Run {
                     ours: wt.base.clone(),
                     theirs,
                     from,
+                    base: match op(step) {
+                        "merge" => step.get("base").map(|_| self.arg(step, "base")),
+                        _ => None,
+                    },
                     fast_forward: step.get("fast_forward") != Some(&Value::Bool(false)),
                     shape: shape(),
                     rules: rules(&wt.repo, step),
@@ -933,7 +972,7 @@ impl Run {
             updates,
             removals,
             chunks: vec![],
-            info: step.get("info").cloned(),
+            info: self.info(step),
             on_moved,
             on_conflict,
             rules: rules(&wt.repo, step),

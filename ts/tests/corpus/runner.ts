@@ -22,6 +22,7 @@ import {
   type MergeRule,
   type Ref,
   Repo,
+  type RestoreRule,
   type Snapshot,
   type SyncResult,
   Worktree,
@@ -684,8 +685,13 @@ export class Run {
   }
 
   async op_commit(step: Step): Promise<MergeResult> {
+    // A field that is a variable is its value: a commit's info may name
+    // another commit.
+    const info = Object.entries((step.info ?? {}) as Record<string, Json>).map(
+      ([k, v]) => [k, this.arg(v)] as const,
+    )
     return this.wt(step).commit({
-      ...(step.info !== undefined && { info: step.info as CommitInfo }),
+      ...(step.info !== undefined && { info: Object.fromEntries(info) }),
       ...(step.on_moved !== undefined && { onMoved: step.on_moved as 'merge' | 'raise' }),
       ...(step.on_conflict !== undefined && {
         onConflict: step.on_conflict as 'raise' | 'abandon',
@@ -702,6 +708,7 @@ export class Run {
         onConflict: step.on_conflict as 'raise' | 'abandon',
       }),
       ...(step.fast_forward !== undefined && { fastForward: step.fast_forward as boolean }),
+      ...(step.base !== undefined && { base: this.arg<string>(step.base) }),
       ...rules(step),
     })
   }
@@ -802,13 +809,16 @@ export class Run {
   }
 
   async op_merge_base(step: Step): Promise<string | null> {
-    return this.repo(step).mergeBase(this.arg<string>(step.a), this.arg<string>(step.b))
+    return this.repo(step).mergeBase(this.arg<string>(step.a), this.arg<string>(step.b), {
+      restores: (step.restores as RestoreRule[] | undefined) ?? [],
+    })
   }
 
   async op_expire(step: Step): Promise<number> {
     return this.repo(step).expire({
       olderThan: step.older_than as number,
       keep: ((step.keep as string[] | undefined) ?? []).map((c) => this.arg<string>(c)),
+      restores: (step.restores as RestoreRule[] | undefined) ?? [],
       minAge: (step.min_age as number | undefined) ?? 3600,
     })
   }

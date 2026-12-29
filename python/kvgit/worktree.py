@@ -332,6 +332,7 @@ class Worktree(MutableMapping[str, Any]):
         commit: str | None = None,
         branch: str | None = None,
         tag: str | None = None,
+        base: str | None = None,
         info: dict | None = None,
         on_conflict: str = "raise",
         merge_fns: dict[str, MergeRule] | None = None,
@@ -353,8 +354,17 @@ class Worktree(MutableMapping[str, Any]):
         ``fast_forward=False`` writes the merge commit regardless. A
         commit this branch already contains merges as a no-op.
 
+        ``base`` names the commit to merge from in place of the common
+        ancestor, for a caller that knows better than the store what the
+        two share (:meth:`Repo.merge_base` with ``restores`` finds one).
+        What ``theirs`` changed since it lands, and a merge commit on
+        both is always written, even when nothing changes or this branch
+        already contains theirs.
+
         Raises:
             ValueError: with pending changes — commit or discard first.
+            UnknownCommitError: ``base`` is not in the store.
+            ExpiredCommitError: a commit the merge reads has expired.
             MergeConflict: keys both sides changed that no rule resolves.
             ConcurrencyError: the branch moved during the merge, or the two
                 share no history.
@@ -363,7 +373,7 @@ class Worktree(MutableMapping[str, Any]):
         their_head = self._repo._resolve_ref(commit=commit, branch=branch, tag=tag)
         result = self._engine.merge(
             their_head,
-            base=None,
+            base=base,
             fast_forward=fast_forward,
             on_conflict=on_conflict,
             post_check=post_check,
@@ -407,7 +417,7 @@ class Worktree(MutableMapping[str, Any]):
         self._require_clean("apply a change")
         result = self._engine.merge(
             target,
-            base=base,
+            from_=base,
             fast_forward=False,
             on_conflict=on_conflict,
             post_check=post_check,

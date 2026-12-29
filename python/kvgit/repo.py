@@ -14,7 +14,7 @@ from ._codec import Codec, CodecSpec
 from ._drive import drive
 from ._engine import Engine, _lowered
 from ._store import EMPTY_HASH, GC_LEASE_TTL, ROOT_COMMIT, Clock, CorruptHeadRecoverer
-from ._types import BytesMergeFn, DiffResult, MergeChoice, Resolution
+from ._types import BytesMergeFn, DiffResult, MergeChoice, Resolution, RestoreRule
 from .cache import (
     DEFAULT_CACHE_BYTES,
     DEFAULT_VALUE_CACHE_BYTES,
@@ -355,14 +355,28 @@ class Repo:
             carried_keys=tuple(done["carried"]),
         )
 
-    def merge_base(self, a: str, b: str) -> str | None:
+    def merge_base(
+        self, a: str, b: str, *, restores: Iterable[RestoreRule] = ()
+    ) -> str | None:
         """The lowest common ancestor of two commits, or None if they share
         no history — the base a merge of the two would use.
+
+        With ``restores``, a commit that restored an earlier one counts as
+        made on that one alone (see :class:`RestoreRule`), so what it
+        stepped off is not shared. :meth:`Worktree.merge` takes the answer
+        as ``base``.
 
         Raises:
             UnknownCommitError: if either commit is not in the store.
         """
-        return _kv._call("merge_base", self._store, a=a, b=b, check=True)["base"]
+        return _kv._call(
+            "merge_base",
+            self._store,
+            a=a,
+            b=b,
+            check=True,
+            restores=_kv.lowered_restores(restores),
+        )["base"]
 
     def snapshot(
         self,
@@ -418,6 +432,7 @@ class Repo:
         *,
         older_than: float,
         keep: Iterable[str] = (),
+        restores: Iterable[RestoreRule] = (),
         min_age: float = 3600,
         wait: bool = True,
         lease_ttl: float = GC_LEASE_TTL,
@@ -434,7 +449,9 @@ class Repo:
         ``keep`` stay whole at any age. A commit in ``keep`` stays even
         if no branch or tag reaches it, from this call alone: a later
         sweep that isn't told of it may take it. One that isn't in the
-        store, or has expired, is passed over.
+        store, or has expired, is passed over. A caller that merges from
+        the base :meth:`merge_base` finds with ``restores`` passes the
+        same rules here, and those bases stay whole too.
 
         An expired commit keeps its hash, parents, time, info and root,
         so :meth:`log` and :meth:`merge_base` read on through it, with
@@ -451,6 +468,7 @@ class Repo:
             self._store,
             older_than,
             keep,
+            restores,
             min_age=min_age,
             wait=wait,
             lease_ttl=lease_ttl,

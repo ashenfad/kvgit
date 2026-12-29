@@ -192,6 +192,10 @@ fn merge_args_of(json: &str, info: Option<String>, memo: &NodeMemo) -> Result<Me
             Value::Null => None,
             from => Some(text(from, "from")?),
         },
+        base: match field(&args, "base")? {
+            Value::Null => None,
+            base => Some(text(base, "base")?),
+        },
         fast_forward: field(&args, "fastForward")? == &Value::Bool(true),
         shape: shape(keyset.prefix, keyset.bucket_max, memo),
         rules: rules_of(&args)?,

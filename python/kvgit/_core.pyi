@@ -150,6 +150,7 @@ class Op:
         ours: str,
         theirs: str,
         from_: str | None,
+        base: str | None,
         fast_forward: bool,
         info: dict | None,
         on_conflict: str,
