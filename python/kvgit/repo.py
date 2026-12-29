@@ -431,8 +431,10 @@ class Repo:
         that time is there. Branch heads and the heads before them, tags,
         commits in flight, the commits two branches or tags would merge
         from, what a synced branch has yet to send, and the commits in
-        ``keep`` stay whole at any age. A commit in ``keep`` that isn't
-        in the store, or has expired, is passed over.
+        ``keep`` stay whole at any age. A commit in ``keep`` stays even
+        if no branch or tag reaches it, from this call alone: a later
+        sweep that isn't told of it may take it. One that isn't in the
+        store, or has expired, is passed over.
 
         An expired commit keeps its hash, parents, time, info and root,
         so :meth:`log` and :meth:`merge_base` read on through it, with

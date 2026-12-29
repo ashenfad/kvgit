@@ -445,7 +445,14 @@ async fn sweep(
 
     // Live commits: what in-flight commits and heads reach. A commit the
     // scan didn't find (one with no root record) has its parents read.
-    let tips: Vec<String> = in_flight.into_iter().chain(tips).collect();
+    // So are those the caller of an expiry keeps, and their ancestors.
+    let kept = args.expire.iter().flat_map(|e| &e.keep);
+    let kept: Vec<String> = kept.filter(|c| known.contains(*c)).cloned().collect();
+    let tips: Vec<String> = in_flight
+        .into_iter()
+        .chain(tips)
+        .chain(kept.iter().cloned())
+        .collect();
     let mut stack = tips.clone();
     loop {
         let mut unknown = BTreeSet::new();
@@ -683,6 +690,8 @@ async fn sweep(
     let mut seen = Seen {
         marks,
         expired,
+        tips: tips.into_iter().collect(),
+        kept,
         known: &mut known,
         parents: &mut parents,
     };
@@ -845,6 +854,11 @@ struct Seen<'a> {
     marks: Marks,
     /// Commits recorded as expired.
     expired: HashSet<String>,
+    /// Heads, tags, commits in flight and those in `kept`, when the sweep
+    /// last looked.
+    tips: HashSet<String>,
+    /// Commits the caller of an expiry keeps.
+    kept: Vec<String>,
     known: &'a mut HashSet<String>,
     parents: &'a mut HashMap<String, Vec<String>>,
 }
@@ -896,7 +910,7 @@ async fn remove(
                 }
             }
         };
-        recheck(io, shape, removal, seen, held).await?;
+        recheck(io, shape, removal, seen, held, args).await?;
         let (writes, removes) = removal.take(size, seen);
         let count = writes.len() + removes.len();
         if count == 0 {
@@ -928,15 +942,16 @@ async fn remove(
 /// phase. Every commit written meanwhile is live; so is any orphan that
 /// a head, a marker or one of those commits reaches, which only comes
 /// about while its root is still there, before any content has gone.
-/// So is a commit about to expire that is now a head, in flight or
-/// built on, which only comes about before it is recorded as expired;
-/// and one that was, and isn't any more, was sent again in full.
+/// A commit about to expire is spared if it is needed whole now, by the
+/// rules it was chosen by; and one recorded as expired that isn't any
+/// more was sent again in full.
 async fn recheck(
     io: &Io,
     shape: &Shape,
     removal: &mut Removal,
     seen: &mut Seen<'_>,
     lease: &mut Held,
+    args: &Gc,
 ) -> Result<(), Error> {
     let marker_keys = io.scan(IN_FLIGHT_PREFIX).await?;
     let markers = io.get(marker_keys.clone()).await?;
@@ -959,6 +974,7 @@ async fn recheck(
     let head_keys = io.scan(BRANCH_HEAD_PREFIX).await?;
     let heads = io.get(head_keys).await?;
     tips.extend(heads.values().filter_map(|raw| loads_str(raw)));
+    tips.extend(seen.kept.iter().cloned());
 
     lease.keep(io).await?;
     let fresh: Vec<String> = io
@@ -1020,18 +1036,13 @@ async fn recheck(
         }
         tips.extend(fresh.iter().cloned());
     }
-    for c in tips.iter().chain(&built_on) {
-        if let Some(spared) = removal.expiring.remove(c) {
-            walk.push(spared.root);
-        }
-    }
-
     // Walk back from every tip to what was live already, bringing back
     // the orphans on the way, whose trees are then walked like those of
     // new commits without lists.
-    let mut stack = tips;
+    let mut stack = tips.clone();
     let mut visited = HashSet::new();
     let mut rootless = Vec::new();
+    let mut joined = Vec::new();
     while let Some(c) = stack.pop() {
         if !visited.insert(c.clone()) {
             continue;
@@ -1048,6 +1059,7 @@ async fn recheck(
             seen.marks.commits.insert(c.clone());
             rootless.push(c.clone());
         }
+        joined.push(c.clone());
         // A record that didn't read in bulk is read again now the commit
         // is reached, and is an error if it still doesn't.
         let ps = match seen.parents.get(&c) {
@@ -1070,6 +1082,30 @@ async fn recheck(
         }
     }
     seen.marks.commits.extend(fresh);
+    // Nothing a commit still to expire holds has gone, since records of
+    // expiry land first, so one that is needed now can be spared.
+    if let Some(expire) = &args.expire
+        && !removal.expiring.is_empty()
+    {
+        let mut needed = expire::set_aside(io, seen.parents).await?;
+        let cutoff = removal.now - expire.older_than;
+        needed.extend(expire::recent(io, &joined, cutoff, seen.parents).await?);
+        needed.extend(built_on);
+        let now: HashSet<String> = tips.iter().cloned().collect();
+        if now != seen.tips {
+            seen.marks.commits.extend(joined);
+            let live = &seen.marks.commits;
+            needed.extend(expire::merge_bases(&tips, live, seen.parents));
+            seen.tips = now;
+        }
+        needed.extend(tips);
+        for c in needed {
+            if let Some(spared) = removal.expiring.remove(&c) {
+                walk.push(spared.root);
+            }
+        }
+        lease.keep(io).await?;
+    }
     seen.marks.trees(io, shape, walk, Some(lease)).await?;
     removal.content.retain(|k| !seen.marks.holds(k, shape));
     removal.nodes.retain(|k| !seen.marks.holds(k, shape));

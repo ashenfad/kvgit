@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `MissingContentError` in Python and TypeScript, for a commit that is in the store when something it held is not.
-- **`repo.expire(older_than=…, keep=…)` in Python and `repo.expire({ olderThan, keep })` in TypeScript.** Removes what old commits held and keeps their records, so a long-lived branch need not keep every version of everything. A commit's contents stay until `older_than` seconds after a later commit replaced it; branch heads, tags, the commits branches would merge from and those in `keep` stay whole at any age. Nothing expires unless this is called.
+- **`repo.expire(older_than=…, keep=…)` in Python and `repo.expire({ olderThan, keep })` in TypeScript.** Removes what old commits held and keeps their records, so a long-lived branch need not keep every version of everything. A commit's contents stay until `older_than` seconds after a later commit replaced it; branch heads, tags, the commits branches would merge from and those in `keep` stay whole at any age, those in `keep` even if no branch or tag reaches them. Nothing expires unless this is called.
 - `ExpiredCommitError`, a `MissingContentError`, for a commit whose contents have expired, and `expired` on commit records.
 - **Storage: v5, for a store with expired commits.** The first commit to expire stamps it. This version reads v4 and v5; earlier ones refuse v5 when they open a store or sweep it. Stop older kvgit using a store before the first `expire`. A store where nothing has expired stays v4.
 
@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **A sweep could lose what a commit inherited from an orphan.** When a sweep took an old orphan and left a younger one made on it, and a branch was then put at the younger one, the next sweep kept only what that commit had added itself. A sweep now walks the tree of a commit whose parent is gone.
-- **A commit could land on content a sweep had just taken.** A worktree at a commit no branch reached any more could commit while a sweep removed that commit, and publish a tree with parts missing. The commit now fails with `UnknownCommitError`.
+- **A commit could land on content a sweep had just taken.** A worktree at a commit no branch reached any more could commit while a sweep removed that commit, and publish a tree with parts missing. The commit now fails with `UnknownCommitError`. So does one made on a commit that was already gone, whose tree was read as empty.
 
 ## [0.5.8] - 2026-12-20
 

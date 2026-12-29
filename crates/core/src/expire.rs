@@ -34,7 +34,8 @@ use std::sync::Arc;
 pub struct Expire {
     /// Seconds a commit keeps what it holds after a later one replaced it.
     pub older_than: f64,
-    /// Commits that keep it whatever their age.
+    /// Commits that keep it whatever their age, whether or not anything
+    /// reaches them: the sweep takes them for tips.
     pub keep: Vec<String>,
 }
 
@@ -44,9 +45,10 @@ type Parents = HashMap<String, Vec<String>>;
 /// whole while it was the latest at some moment in the last
 /// `older_than` seconds, which is until that long after the first
 /// commit made on it: the state a branch was in a week ago is there for
-/// a week, however long before that it was made. So do those the caller
-/// names, and those [`needed`]. A commit that holds nothing never
-/// expires.
+/// a week, however long before that it was made. The `tips` stay whole
+/// at any age (heads, tags, commits in flight and those the caller
+/// keeps), as do every commit two of them would merge from and those
+/// [`set_aside`]. A commit that holds nothing never expires.
 pub async fn choose(
     io: &Io,
     args: &Expire,
@@ -56,13 +58,11 @@ pub async fn choose(
     parents: &Parents,
     expired: &HashSet<String>,
 ) -> Result<BTreeMap<String, String>, Error> {
-    let mut keep = needed(io, tips, live, parents).await?;
-    keep.extend(args.keep.iter().cloned());
     let all: Vec<String> = live.iter().cloned().collect();
-    for c in made_since(io, &all, now - args.older_than).await? {
-        keep.extend(parents.get(&c).into_iter().flatten().cloned());
-        keep.insert(c);
-    }
+    let mut keep = recent(io, &all, now - args.older_than, parents).await?;
+    keep.extend(tips.iter().cloned());
+    keep.extend(merge_bases(tips, live, parents));
+    keep.extend(set_aside(io, parents).await?);
     let old: Vec<String> = all
         .into_iter()
         .filter(|c| !keep.contains(c) && !expired.contains(c))
@@ -77,21 +77,32 @@ pub async fn choose(
         .collect())
 }
 
-/// The commits that keep what they hold for a reason other than what the
-/// caller asked: the `tips` themselves (heads, tags and commits in
-/// flight), each head's backup, every commit two tips would merge from,
-/// and what a branch that syncs has yet to send.
-pub async fn needed(
+/// Those of `commits` made at or after `cutoff`, and what they were made
+/// on.
+pub async fn recent(
     io: &Io,
-    tips: &[String],
-    live: &HashSet<String>,
+    commits: &[String],
+    cutoff: f64,
     parents: &Parents,
 ) -> Result<HashSet<String>, Error> {
-    let mut out: HashSet<String> = tips.iter().cloned().collect();
+    let mut out = made_since(io, commits, cutoff).await?;
+    let on: Vec<String> = out
+        .iter()
+        .filter_map(|c| parents.get(c))
+        .flatten()
+        .cloned()
+        .collect();
+    out.extend(on);
+    Ok(out)
+}
+
+/// The commits the store's records of its branches need whole beside
+/// the heads: each head's backup, and what a branch that syncs has yet
+/// to send.
+pub async fn set_aside(io: &Io, parents: &Parents) -> Result<HashSet<String>, Error> {
+    let mut out = unsent(io, parents).await?;
     let backups = io.scan(BRANCH_HEAD_PREV_PREFIX).await?;
     out.extend(io.get(backups).await?.values().filter_map(|r| loads_str(r)));
-    out.extend(merge_bases(tips, live, parents));
-    out.extend(unsent(io, parents).await?);
     Ok(out)
 }
 
@@ -239,11 +250,7 @@ fn ancestors(from: &str, parents: &Parents, but: &HashSet<String>) -> HashSet<St
 
 /// Those of `commits` made at or after `cutoff`, or at no time a number
 /// can be read from.
-pub async fn made_since(
-    io: &Io,
-    commits: &[String],
-    cutoff: f64,
-) -> Result<HashSet<String>, Error> {
+async fn made_since(io: &Io, commits: &[String], cutoff: f64) -> Result<HashSet<String>, Error> {
     let times = io
         .get(commits.iter().map(|c| commit_time(c)).collect())
         .await?;
